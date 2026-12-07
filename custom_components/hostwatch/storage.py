@@ -77,14 +77,16 @@ class HostWatchStorage:
     async def async_update_status(
         self, node_id: str, *, online: bool, last_seen: str | None = None
     ) -> None:
-        """Update online status metadata."""
+        """Track contact in memory and persist online status transitions."""
         node = self._data["nodes"].get(node_id)
         if node is None:
             return
+        online_changed = node.get("online") is not online
         node["online"] = online
         if last_seen is not None:
             node["last_seen"] = last_seen
-        await self._store.async_save(self._data)
+        if online_changed:
+            await self._store.async_save(self._data)
 
     async def async_enqueue_command(self, node_id: str, command: dict[str, Any]) -> None:
         """Queue a command for a node."""

@@ -156,13 +156,17 @@ async def _async_mark_stale_nodes(hass: HomeAssistant, now: datetime) -> None:
     """Mark nodes offline if no data has arrived within the expected window."""
     storage = get_storage(hass)
     cutoff = now.astimezone(UTC) - timedelta(seconds=NODE_OFFLINE_AFTER_SECONDS)
-    for node in storage.iter_nodes():
-        if node.get("online") is not True:
+    runtime = get_runtime(hass)
+    for snapshot in storage.iter_nodes():
+        node_id = snapshot["node_id"]
+        # A heartbeat may have arrived while saving an earlier node.
+        node = storage.get_node(node_id)
+        if node is None or node.get("online") is not True:
             continue
         if _parse_timestamp(node.get("last_seen")) >= cutoff:
             continue
-        await storage.async_update_status(node["node_id"], online=False)
-        get_runtime(hass).update_node(node["node_id"], {"online": False})
+        runtime.update_node(node_id, {"online": False})
+        await storage.async_update_status(node_id, online=False)
 
 
 def _parse_timestamp(value: Any) -> datetime:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -35,6 +36,8 @@ class HostWatchSensorDescription(SensorEntityDescription):
     value_path: tuple[str, ...]
     convert_bytes_to_gb: bool = False
     requires_vpn: bool = False
+    value_precision: int | None = None
+    half_degree_steps: bool = False
 
 
 SENSORS: tuple[HostWatchSensorDescription, ...] = (
@@ -52,6 +55,8 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         value_path=("metrics", "cpu", "usage_percent"),
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_precision=0,
     ),
     HostWatchSensorDescription(
         key="cpu_load_1m",
@@ -59,6 +64,8 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         name="CPU Load 1m",
         value_path=("metrics", "cpu", "load_1m"),
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_precision=1,
     ),
     HostWatchSensorDescription(
         key="cpu_load_5m",
@@ -66,6 +73,8 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         name="CPU Load 5m",
         value_path=("metrics", "cpu", "load_5m"),
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_precision=1,
     ),
     HostWatchSensorDescription(
         key="cpu_load_15m",
@@ -73,6 +82,8 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         name="CPU Load 15m",
         value_path=("metrics", "cpu", "load_15m"),
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_precision=1,
     ),
     HostWatchSensorDescription(
         key="cpu_temperature_c",
@@ -81,7 +92,9 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         value_path=("metrics", "temperature", "cpu_celsius"),
         entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
+        half_degree_steps=True,
     ),
     HostWatchSensorDescription(
         key="memory_used_percent",
@@ -89,6 +102,9 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         name="Memory Used",
         native_unit_of_measurement=PERCENTAGE,
         value_path=("metrics", "memory", "used_percent"),
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_precision=0,
     ),
     HostWatchSensorDescription(
         key="memory_total_bytes",
@@ -126,6 +142,9 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         name="Root Filesystem Used",
         native_unit_of_measurement=PERCENTAGE,
         value_path=("metrics", "filesystem", "root", "used_percent"),
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_precision=1,
     ),
     HostWatchSensorDescription(
         key="fs_root_total_bytes",
@@ -156,6 +175,14 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         suggested_display_precision=2,
         convert_bytes_to_gb=True,
+    ),
+    HostWatchSensorDescription(
+        key="boot_time",
+        translation_key="boot_time",
+        name="Last Boot",
+        value_path=("metrics", "boot_time"),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.TIMESTAMP,
     ),
     HostWatchSensorDescription(
         key="uptime_seconds",
@@ -298,15 +325,15 @@ class HostWatchSensor(SensorEntity):
         self._attr_unique_id = f"{self._node_id}_{description.key}"
         self._attr_device_info = hostwatch_device_info(hass, node)
         self._state = get_runtime(hass).get_state(self._node_id) or node
+        self._attr_native_value = self._read_native_value()
 
     @property
     def suggested_object_id(self) -> str | None:
         """Return the object ID used for initial and reset entity ID generation."""
         return suggested_object_id(self._node, self.entity_description.key)
 
-    @property
-    def native_value(self) -> Any:
-        """Return the sensor state."""
+    def _read_native_value(self) -> Any:
+        """Calculate the value to publish from the latest node state."""
         if _is_node_offline(self._state):
             return None
         if self.entity_description.key == "maintenance_mode":
@@ -324,10 +351,23 @@ class HostWatchSensor(SensorEntity):
             return None
         if self.entity_description.key == "uptime_seconds" and isinstance(value, (int, float)):
             return _format_uptime(value)
-        if self.entity_description.key in {"apt_last_checked", "vpn_last_reconnect"} and isinstance(value, str):
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if self.entity_description.convert_bytes_to_gb and isinstance(value, (int, float)):
-            return round(value / (1000**3), 2)
+        if self.entity_description.device_class == SensorDeviceClass.TIMESTAMP:
+            if not isinstance(value, str):
+                return None
+            try:
+                timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            return timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=UTC)
+        if isinstance(value, (int, float)):
+            if not isfinite(value):
+                return None
+            if self.entity_description.convert_bytes_to_gb:
+                return round(value / (1000**3), 2)
+            if self.entity_description.half_degree_steps:
+                return round(value * 2) / 2
+            if (precision := self.entity_description.value_precision) is not None:
+                return round(value, precision) if precision else round(value)
         return value
 
     async def async_added_to_hass(self) -> None:
@@ -336,7 +376,10 @@ class HostWatchSensor(SensorEntity):
         @callback
         def handle_update() -> None:
             self._state = get_runtime(self.hass).get_state(self._node_id)
-            self.async_write_ha_state()
+            value = self._read_native_value()
+            if value != self._attr_native_value:
+                self._attr_native_value = value
+                self.async_write_ha_state()
 
         self.async_on_remove(
             async_dispatcher_connect(
@@ -370,14 +413,14 @@ class HostWatchInterfaceIpSensor(SensorEntity):
         self._key = key
         self._attr_device_info = hostwatch_device_info(hass, node)
         self._state = get_runtime(hass).get_state(self._node_id) or node
+        self._attr_native_value = self._read_native_value()
 
     @property
     def suggested_object_id(self) -> str | None:
         """Return the object ID used for initial and reset entity ID generation."""
         return suggested_object_id(self._node, self._key)
 
-    @property
-    def native_value(self) -> str | None:
+    def _read_native_value(self) -> str | None:
         if _is_node_offline(self._state):
             return None
         for item in _value_at_path(self._state, ("platform", "ipAddresses")) or []:
@@ -393,7 +436,10 @@ class HostWatchInterfaceIpSensor(SensorEntity):
         @callback
         def handle_update() -> None:
             self._state = get_runtime(self.hass).get_state(self._node_id)
-            self.async_write_ha_state()
+            value = self._read_native_value()
+            if value != self._attr_native_value:
+                self._attr_native_value = value
+                self.async_write_ha_state()
 
         self.async_on_remove(
             async_dispatcher_connect(

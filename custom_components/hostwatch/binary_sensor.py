@@ -164,8 +164,10 @@ class HostWatchBinarySensor(BinarySensorEntity):
 
         @callback
         def handle_update() -> None:
+            previous = self.is_on
             self._state = get_runtime(self.hass).get_state(self._node_id)
-            self.async_write_ha_state()
+            if self.is_on != previous:
+                self.async_write_ha_state()
 
         self.async_on_remove(
             async_dispatcher_connect(

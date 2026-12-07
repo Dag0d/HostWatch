@@ -84,6 +84,9 @@
       "uptime_seconds": {
         "name": "Laufzeit"
       },
+      "boot_time": {
+        "name": "Gestartet am"
+      },
       "apt_upgradable_count": {
         "name": "APT aktualisierbare Pakete"
       },

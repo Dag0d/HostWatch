@@ -25,21 +25,19 @@ def _authorize(node: dict[str, Any], payload: dict[str, Any]) -> bool:
     return isinstance(secret, str) and secret == node.get("node_secret")
 
 
+async def _async_record_contact(hass: HomeAssistant, node_id: str) -> None:
+    now = _iso_now()
+    get_runtime(hass).update_node(node_id, {"online": True, "last_seen": now})
+    await get_storage(hass).async_update_status(node_id, online=True, last_seen=now)
+
+
 async def _handle_heartbeat(
     hass: HomeAssistant, node: dict[str, Any], payload: dict[str, Any]
 ) -> web.Response:
     if not _authorize(node, payload):
         return web.json_response({"error": "unauthorized"}, status=401)
 
-    now = _iso_now()
-    await get_storage(hass).async_update_status(node["node_id"], online=True, last_seen=now)
-    get_runtime(hass).update_node(
-        node["node_id"],
-        {
-            "online": True,
-            "last_seen": now,
-        },
-    )
+    await _async_record_contact(hass, node["node_id"])
     return web.json_response({"status": "ok"})
 
 
@@ -57,8 +55,8 @@ async def _handle_metrics(
         "platform": payload.get("platform", {}),
         "agent_version": payload.get("agent_version"),
     }
-    await get_storage(hass).async_patch_node(node["node_id"], patch)
     get_runtime(hass).update_node(node["node_id"], patch)
+    await get_storage(hass).async_patch_node(node["node_id"], patch)
     return web.json_response(
         {
             "status": "accepted",
@@ -73,7 +71,6 @@ async def _handle_command_result(
     if not _authorize(node, payload):
         return web.json_response({"error": "unauthorized"}, status=401)
 
-    now = _iso_now()
     run_id = payload.get("run_id")
     if isinstance(run_id, str):
         status = payload.get("status")
@@ -101,14 +98,7 @@ async def _handle_command_result(
                 finished=event == "finished",
             )
         async_notify_command_run_updated(hass, node["node_id"])
-    await get_storage(hass).async_update_status(node["node_id"], online=True, last_seen=now)
-    get_runtime(hass).update_node(
-        node["node_id"],
-        {
-            "online": True,
-            "last_seen": now,
-        },
-    )
+    await _async_record_contact(hass, node["node_id"])
     return web.json_response({"status": "accepted"})
 
 

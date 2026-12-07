@@ -21,6 +21,10 @@ HostWatch currently provides:
 - weekly summaries for APT and Raspberry Pi bootloader updates
 - HACS-ready packaging for the integration repository
 
+The Last Boot timestamp sensor appears after a node reports its boot time with a
+compatible agent. It can be shown alongside the existing uptime sensor. In an
+Entities card, use `time_format: relative` to display the time since boot.
+
 ## Repository Contents
 
 - [`custom_components/hostwatch`](custom_components/hostwatch): the Home Assistant integration

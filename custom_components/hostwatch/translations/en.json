@@ -84,6 +84,9 @@
       "uptime_seconds": {
         "name": "Uptime"
       },
+      "boot_time": {
+        "name": "Last Boot"
+      },
       "apt_upgradable_count": {
         "name": "APT Upgradable Packages"
       },
