@@ -43,9 +43,12 @@ async def async_validate_notification_translations(hass: HomeAssistant) -> None:
             "HostWatch notification translations for 'en' could not be loaded from %s; using built-in defaults",
             TRANSLATIONS_DIR / "en.json",
         )
-    language = _normalize_language(getattr(hass.config, "language", None) or "en")
-    if language != "en":
-        await _async_load_notification_translations(hass, language)
+    await async_prepare_notification_language(hass)
+
+
+async def async_prepare_notification_language(hass: HomeAssistant) -> None:
+    """Load the selected language, including after a Home Assistant settings change."""
+    await _async_load_notification_translations(hass, _language(hass))
 
 
 def get_apt_summary(
@@ -304,27 +307,13 @@ def _render_bootloader_raw(nodes: list[dict[str, Any]]) -> str:
                     f"- **Last check**: {_raw_value(node.get('last_check'))}",
                     f"- **Track**: {_raw_value(node.get('track'))}",
                     f"- **Latest release**: {_raw_value(node.get('latest_release'))}",
-                    f"- **Notes**:",
+                    "- **Notes**:",
                     str(node.get("notes") or "No release notes available."),
                 ]
             )
         )
         sections.append("")
     return "\n".join(sections).strip()
-
-
-def _format_timestamp(hass: HomeAssistant, value: str | None) -> str:
-    if not value:
-        return _translator(hass)("unknown")
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return value
-    local_dt = dt_util.as_local(dt)
-    language = _language(hass)
-    if language == "de":
-        return local_dt.strftime("%d.%m.%Y %H:%M")
-    return local_dt.strftime("%Y-%m-%d %H:%M")
 
 
 def _iso_local_timestamp(value: str | None) -> str | None:

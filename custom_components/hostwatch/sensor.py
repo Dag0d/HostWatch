@@ -13,22 +13,23 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
-    EntityCategory,
     PERCENTAGE,
+    EntityCategory,
     UnitOfInformation,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import SIGNAL_NODE_UPDATED
+from .const import DOMAIN, SIGNAL_NODE_UPDATED
 from .device import hostwatch_device_info
 from .entity_ids import suggested_object_id
-from .runtime import get_runtime
-from .storage import get_storage
+from .runtime import HostWatchConfigEntry
+
+PARALLEL_UPDATES = 0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -185,13 +186,6 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
         device_class=SensorDeviceClass.TIMESTAMP,
     ),
     HostWatchSensorDescription(
-        key="uptime_seconds",
-        translation_key="uptime_seconds",
-        name="Uptime",
-        value_path=("metrics", "uptime_seconds"),
-        entity_category=EntityCategory.DIAGNOSTIC,
-    ),
-    HostWatchSensorDescription(
         key="apt_upgradable_count",
         translation_key="apt_upgradable_count",
         name="APT Upgradable Packages",
@@ -235,17 +229,17 @@ SENSORS: tuple[HostWatchSensorDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HostWatchConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HostWatch sensors from a config entry."""
-    node_id = entry.data["node_id"]
-    node = get_storage(hass).get_node(node_id)
-    if node is None:
-        return
+    node_id = entry.runtime_data.node_id
+    registry = er.async_get(hass)
+    if entity_id := registry.async_get_entity_id("sensor", DOMAIN, f"{node_id}_uptime_seconds"):
+        registry.async_remove(entity_id)
 
     manager = HostWatchSensorManager(hass, entry, async_add_entities)
-    await manager.async_initialize(node)
+    await manager.async_initialize(entry.runtime_data.get_state())
     entry.async_on_unload(manager.async_unload)
 
 
@@ -255,7 +249,7 @@ class HostWatchSensorManager:
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         async_add_entities: AddEntitiesCallback,
     ) -> None:
         self.hass = hass
@@ -270,7 +264,7 @@ class HostWatchSensorManager:
 
         @callback
         def handle_update() -> None:
-            state = get_runtime(self.hass).get_state(self.node_id)
+            state = self.entry.runtime_data.get_state()
             self._maybe_add_entities(state)
 
         self._unsubscribe = async_dispatcher_connect(
@@ -309,11 +303,12 @@ class HostWatchSensor(SensorEntity):
 
     entity_description: HostWatchSensorDescription
     _attr_has_entity_name = True
+    _attr_should_poll = False
 
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         description: HostWatchSensorDescription,
         node: dict[str, Any],
     ) -> None:
@@ -324,7 +319,9 @@ class HostWatchSensor(SensorEntity):
         self._node_name = node["node_name"]
         self._attr_unique_id = f"{self._node_id}_{description.key}"
         self._attr_device_info = hostwatch_device_info(hass, node)
-        self._state = get_runtime(hass).get_state(self._node_id) or node
+        self._runtime = entry.runtime_data
+        self._state = self._runtime.get_state()
+        self._attr_available = self._runtime.online
         self._attr_native_value = self._read_native_value()
 
     @property
@@ -334,23 +331,15 @@ class HostWatchSensor(SensorEntity):
 
     def _read_native_value(self) -> Any:
         """Calculate the value to publish from the latest node state."""
-        if _is_node_offline(self._state):
-            return None
         if self.entity_description.key == "maintenance_mode":
             value = _value_at_path(self._state, self.entity_description.value_path)
             return "on" if _is_future_timestamp(value) else "off"
         if self.entity_description.requires_vpn and not _is_vpn_node(self._state):
             return None
 
-        value = self._state
-        for segment in self.entity_description.value_path:
-            if not isinstance(value, dict) or segment not in value:
-                return None
-            value = value[segment]
+        value = _value_at_path(self._state, self.entity_description.value_path)
         if value is None:
             return None
-        if self.entity_description.key == "uptime_seconds" and isinstance(value, (int, float)):
-            return _format_uptime(value)
         if self.entity_description.device_class == SensorDeviceClass.TIMESTAMP:
             if not isinstance(value, str):
                 return None
@@ -375,10 +364,12 @@ class HostWatchSensor(SensorEntity):
 
         @callback
         def handle_update() -> None:
-            self._state = get_runtime(self.hass).get_state(self._node_id)
+            self._state = self._runtime.get_state()
             value = self._read_native_value()
-            if value != self._attr_native_value:
+            available = self._runtime.online
+            if (value, available) != (self._attr_native_value, self._attr_available):
                 self._attr_native_value = value
+                self._attr_available = available
                 self.async_write_ha_state()
 
         self.async_on_remove(
@@ -394,12 +385,13 @@ class HostWatchInterfaceIpSensor(SensorEntity):
     """IP address sensor for one configured network interface."""
 
     _attr_has_entity_name = True
+    _attr_should_poll = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         node: dict[str, Any],
         interface: str,
         key: str,
@@ -412,7 +404,9 @@ class HostWatchInterfaceIpSensor(SensorEntity):
         self._attr_unique_id = f"{self._node_id}_{key}"
         self._key = key
         self._attr_device_info = hostwatch_device_info(hass, node)
-        self._state = get_runtime(hass).get_state(self._node_id) or node
+        self._runtime = entry.runtime_data
+        self._state = self._runtime.get_state()
+        self._attr_available = self._runtime.online
         self._attr_native_value = self._read_native_value()
 
     @property
@@ -421,8 +415,6 @@ class HostWatchInterfaceIpSensor(SensorEntity):
         return suggested_object_id(self._node, self._key)
 
     def _read_native_value(self) -> str | None:
-        if _is_node_offline(self._state):
-            return None
         for item in _value_at_path(self._state, ("platform", "ipAddresses")) or []:
             if not isinstance(item, dict):
                 continue
@@ -435,10 +427,12 @@ class HostWatchInterfaceIpSensor(SensorEntity):
 
         @callback
         def handle_update() -> None:
-            self._state = get_runtime(self.hass).get_state(self._node_id)
+            self._state = self._runtime.get_state()
             value = self._read_native_value()
-            if value != self._attr_native_value:
+            available = self._runtime.online
+            if (value, available) != (self._attr_native_value, self._attr_available):
                 self._attr_native_value = value
+                self._attr_available = available
                 self.async_write_ha_state()
 
         self.async_on_remove(
@@ -479,26 +473,8 @@ def _is_vpn_node(payload: dict[str, Any]) -> bool:
     return _value_at_path(payload, ("platform", "connectionStyle")) == "vpn"
 
 
-def _is_node_offline(payload: dict[str, Any]) -> bool:
-    return payload.get("online") is False
-
-
 def _slugify(value: str) -> str:
     return "".join(char.lower() if char.isalnum() else "_" for char in value).strip("_") or "primary"
-
-
-def _format_uptime(seconds: float) -> str:
-    total_minutes = int(seconds // 60)
-    days, remainder = divmod(total_minutes, 60 * 24)
-    hours, minutes = divmod(remainder, 60)
-    parts: list[str] = []
-    if days:
-        parts.append(f"{days}d")
-    if hours:
-        parts.append(f"{hours}h")
-    if minutes or not parts:
-        parts.append(f"{minutes}m")
-    return " ".join(parts)
 
 
 def _is_future_timestamp(value: Any) -> bool:

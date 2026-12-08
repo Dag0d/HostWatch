@@ -6,6 +6,7 @@ import asyncio
 import logging
 import ssl
 import uuid
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
@@ -13,14 +14,22 @@ import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.components import webhook
-from homeassistant.components import zeroconf
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    ConfigFlowResult,
+)
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
+    CONF_COMMAND_POLL_WEBHOOK_ID,
+    CONF_COMMAND_POLL_WEBHOOK_URL,
+    CONF_COMMAND_RESULT_WEBHOOK_ID,
+    CONF_COMMAND_RESULT_WEBHOOK_URL,
     CONF_HA_INSTANCE_ID,
     CONF_HA_NAME,
     CONF_HA_URL,
@@ -29,10 +38,6 @@ from .const import (
     CONF_HEARTBEAT_WEBHOOK_URL,
     CONF_METRICS_WEBHOOK_ID,
     CONF_METRICS_WEBHOOK_URL,
-    CONF_COMMAND_RESULT_WEBHOOK_ID,
-    CONF_COMMAND_RESULT_WEBHOOK_URL,
-    CONF_COMMAND_POLL_WEBHOOK_ID,
-    CONF_COMMAND_POLL_WEBHOOK_URL,
     CONF_NODE_ID,
     CONF_NODE_NAME,
     CONF_NODE_SECRET,
@@ -45,7 +50,6 @@ from .const import (
     PAIRING_ROUTE_REQUEST,
 )
 from .storage import async_ensure_storage
-from .webhooks import async_register_node_webhooks
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,11 +70,44 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._pairing_info: dict[str, Any] = {}
 
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Start manual pairing flow from the integration UI."""
         return await self.async_step_manual(user_input)
 
-    async def async_step_zeroconf(self, discovery_info: zeroconf.ZeroconfServiceInfo) -> FlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Recover missing or inconsistent pairing credentials."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Allow the user to start pairing recovery before setup fails."""
+        return await self.async_step_reauth_confirm(user_input)
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pair with the same node again, leaving the entry in place."""
+        entry = self._get_pairing_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            result = await self._async_submit_pairing(user_input, errors)
+            if result is not None:
+                return result
+            suggested = user_input
+        else:
+            storage = await async_ensure_storage(self.hass)
+            suggested = storage.get_node(entry.data[CONF_NODE_ID]) or {}
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(_pairing_schema(), suggested),
+            errors=errors,
+        )
+
+    def _get_pairing_entry(self):
+        if self.source == SOURCE_REAUTH:
+            return self._get_reauth_entry()
+        return self._get_reconfigure_entry()
+
+    async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
         """Handle zeroconf discovery."""
         host = discovery_info.host.rstrip(".")
         port = discovery_info.port or DEFAULT_PORT
@@ -82,7 +119,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.context["title_placeholders"] = {"name": discovery_info.name}
         return await self.async_step_discovered()
 
-    async def async_step_ssdp(self, discovery_info: SsdpServiceInfo) -> FlowResult:
+    async def async_step_ssdp(self, discovery_info: SsdpServiceInfo) -> ConfigFlowResult:
         """Handle SSDP discovery."""
         location = getattr(discovery_info, "ssdp_location", None) or getattr(
             discovery_info, "location", None
@@ -93,9 +130,12 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if not location:
             return self.async_abort(reason="cannot_connect")
 
-        parsed = urlparse(location)
-        host = parsed.hostname
-        port = parsed.port or DEFAULT_PORT
+        try:
+            parsed = urlparse(location)
+            host = parsed.hostname
+            port = parsed.port or DEFAULT_PORT
+        except ValueError:
+            return self.async_abort(reason="cannot_connect")
         if host is None:
             return self.async_abort(reason="cannot_connect")
 
@@ -128,7 +168,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_discovered(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Confirm a discovered node."""
         errors: dict[str, str] = {}
         if user_input is None and "pairing_code" not in self._pairing_info:
@@ -138,18 +178,9 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             )
         if user_input is not None:
-            try:
-                result = await self._async_pair(
-                    host=self._pairing_info[CONF_HOST],
-                    port=self._pairing_info[CONF_PORT],
-                )
-            except PairingApprovalPending:
-                errors["base"] = "unknown"
-            except PairingError as err:
-                _LOGGER.warning("Pairing failed: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
-                return await self._async_create_entry(result)
+            result = await self._async_submit_pairing(self._pairing_info, errors)
+            if result is not None:
+                return result
 
         placeholders = {
             "host": self._pairing_info.get(CONF_HOST, "unknown"),
@@ -165,35 +196,33 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Pair manually with a node by host and port."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            try:
-                result = await self._async_pair(
-                    host=user_input[CONF_HOST],
-                    port=user_input[CONF_PORT],
-                )
-            except PairingApprovalPending:
-                errors["base"] = "unknown"
-            except PairingError as err:
-                _LOGGER.warning("Manual pairing failed: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
-                await self.async_set_unique_id(result[CONF_NODE_UID])
-                self._abort_if_unique_id_configured()
-                return await self._async_create_entry(result)
+            result = await self._async_submit_pairing(user_input, errors)
+            if result is not None:
+                return result
 
         return self.async_show_form(
             step_id="manual",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_HOST): str,
-                    vol.Required(CONF_PORT, default=DEFAULT_PORT): int,
-                }
-            ),
+            data_schema=_pairing_schema(),
             errors=errors,
         )
+
+    async def _async_submit_pairing(
+        self, target: dict[str, Any], errors: dict[str, str]
+    ) -> ConfigFlowResult | None:
+        try:
+            result = await self._async_pair(target[CONF_HOST], target[CONF_PORT])
+        except PairingApprovalPending:
+            errors["base"] = "approval_pending"
+        except PairingError as err:
+            _LOGGER.warning("Pairing failed: %s", err)
+            errors["base"] = "cannot_connect"
+        else:
+            return await self._async_save_pairing(result)
+        return None
 
     async def _async_pair(self, host: str, port: int) -> dict[str, Any]:
         """Execute the shared pairing flow for discovery and manual setup."""
@@ -205,6 +234,9 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         base_url = f"https://{host}:{port}"
         ha_name = self.hass.config.location_name
         pairing_info: dict[str, Any]
+        existing_entry = (
+            self._get_pairing_entry() if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE) else None
+        )
 
         try:
             async with asyncio.timeout(10):
@@ -221,8 +253,12 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     }
                 )
                 node_uid = pairing_info.get("node_uid")
-                if node_uid:
-                    await self.async_set_unique_id(node_uid)
+                if not isinstance(node_uid, str) or not node_uid:
+                    raise PairingError("the node did not report a stable ID")
+                await self.async_set_unique_id(node_uid)
+                if existing_entry is not None:
+                    self._abort_if_unique_id_mismatch()
+                else:
                     self._abort_if_unique_id_configured()
 
             ha_url_mode = self._pairing_info.get(CONF_HA_URL_MODE, "local")
@@ -260,7 +296,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 request_result = await request_response.json()
 
             complete_payload = {
-                CONF_NODE_ID: str(uuid.uuid4()),
+                CONF_NODE_ID: existing_entry.data[CONF_NODE_ID] if existing_entry else str(uuid.uuid4()),
                 CONF_NODE_SECRET: uuid.uuid4().hex + uuid.uuid4().hex,
                 CONF_HA_NAME: ha_name,
                 CONF_HA_URL: ha_url,
@@ -277,7 +313,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     payload=complete_payload,
                     ssl_context=ssl_context,
                 )
-        except asyncio.TimeoutError as err:
+        except TimeoutError as err:
             raise PairingError(
                 f"timed out while waiting for node approval after {PAIRING_APPROVAL_WAIT_SECONDS} seconds"
             ) from err
@@ -288,7 +324,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             CONF_HOST: host,
             CONF_PORT: port,
             CONF_NODE_ID: complete_payload[CONF_NODE_ID],
-            CONF_NODE_UID: pairing_info.get("node_uid", complete_payload[CONF_NODE_ID]),
+            CONF_NODE_UID: node_uid,
             CONF_NODE_NAME: pairing_info.get("node_name", host),
             CONF_NODE_SECRET: complete_payload[CONF_NODE_SECRET],
             CONF_HEARTBEAT_WEBHOOK_ID: heartbeat_webhook_id,
@@ -308,7 +344,6 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ssl_context: ssl.SSLContext,
     ) -> dict[str, Any]:
         """Wait briefly for local approval, then complete pairing."""
-        last_error: aiohttp.ClientResponseError | None = None
         for _attempt in range(PAIRING_APPROVAL_WAIT_SECONDS):
             try:
                 complete_response = await session.post(
@@ -321,12 +356,9 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except aiohttp.ClientResponseError as err:
                 if err.status != 409:
                     raise
-                last_error = err
                 await asyncio.sleep(1)
 
-        if last_error is not None:
-            raise PairingApprovalPending(str(last_error))
-        raise PairingError("pairing completion failed")
+        raise PairingApprovalPending("the node is still waiting for local approval")
 
     async def _async_fetch_pairing_preview(self, host: str, port: int) -> dict[str, Any]:
         """Fetch minimal pairing preview data for the discovery dialog."""
@@ -340,7 +372,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 response = await session.get(f"{base_url}{PAIRING_ROUTE_INFO}", ssl=ssl_context)
                 response.raise_for_status()
                 payload = await response.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        except (TimeoutError, aiohttp.ClientError, ValueError):
             return {}
 
         node_uid = payload.get("node_uid")
@@ -353,42 +385,49 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             CONF_HA_URL_MODE: payload.get(CONF_HA_URL_MODE, "local"),
         }
 
-    async def _async_create_entry(self, result: dict[str, Any]) -> FlowResult:
-        """Persist config entry and storage metadata."""
-        await self.async_set_unique_id(result[CONF_NODE_UID])
-        self._abort_if_unique_id_configured()
+    async def _async_save_pairing(self, result: dict[str, Any]) -> ConfigFlowResult:
+        """Persist approved pairing metadata for a new or existing entry."""
+        data = {
+            key: result[key]
+            for key in (
+                CONF_NODE_ID,
+                CONF_NODE_UID,
+                CONF_NODE_NAME,
+                CONF_NODE_SECRET,
+                CONF_HEARTBEAT_WEBHOOK_ID,
+                CONF_METRICS_WEBHOOK_ID,
+                CONF_COMMAND_RESULT_WEBHOOK_ID,
+                CONF_COMMAND_POLL_WEBHOOK_ID,
+            )
+        }
         storage = await async_ensure_storage(self.hass)
+        existing = storage.get_node(result[CONF_NODE_ID]) or {}
         await storage.async_upsert_node(
             {
-                "node_id": result[CONF_NODE_ID],
-                "node_uid": result[CONF_NODE_UID],
-                "node_name": result[CONF_NODE_NAME],
-                "node_secret": result[CONF_NODE_SECRET],
-                "heartbeat_webhook_id": result[CONF_HEARTBEAT_WEBHOOK_ID],
-                "metrics_webhook_id": result[CONF_METRICS_WEBHOOK_ID],
-                "command_result_webhook_id": result[CONF_COMMAND_RESULT_WEBHOOK_ID],
-                "command_poll_webhook_id": result[CONF_COMMAND_POLL_WEBHOOK_ID],
+                "metrics": {},
+                **existing,
+                **data,
                 "host": result[CONF_HOST],
                 "port": result[CONF_PORT],
                 "capabilities": result["capabilities"],
                 "platform": result["platform"],
-                "metrics": {},
                 "online": False,
             }
         )
-        node = storage.get_node(result[CONF_NODE_ID])
-        if node is not None:
-            await async_register_node_webhooks(self.hass, node)
+        if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
+            return self.async_update_reload_and_abort(self._get_pairing_entry(), data_updates=data)
         return self.async_create_entry(
             title=result[CONF_NODE_NAME],
-            data={
-                CONF_NODE_ID: result[CONF_NODE_ID],
-                CONF_NODE_UID: result[CONF_NODE_UID],
-                CONF_NODE_NAME: result[CONF_NODE_NAME],
-                CONF_NODE_SECRET: result[CONF_NODE_SECRET],
-                CONF_HEARTBEAT_WEBHOOK_ID: result[CONF_HEARTBEAT_WEBHOOK_ID],
-                CONF_METRICS_WEBHOOK_ID: result[CONF_METRICS_WEBHOOK_ID],
-                CONF_COMMAND_RESULT_WEBHOOK_ID: result[CONF_COMMAND_RESULT_WEBHOOK_ID],
-                CONF_COMMAND_POLL_WEBHOOK_ID: result[CONF_COMMAND_POLL_WEBHOOK_ID],
-            },
+            data=data,
         )
+
+
+def _pairing_schema() -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(CONF_HOST): str,
+            vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(
+                int, vol.Range(min=1, max=65535)
+            ),
+        }
+    )

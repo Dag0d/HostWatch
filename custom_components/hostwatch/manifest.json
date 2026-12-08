@@ -7,12 +7,14 @@
   "config_flow": true,
   "dependencies": [
     "http",
-    "ssdp"
+    "ssdp",
+    "webhook"
   ],
   "documentation": "https://github.com/Dag0d/HostWatch",
   "integration_type": "hub",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/Dag0d/HostWatch/issues",
+  "quality_scale": "custom",
   "requirements": [],
   "ssdp": [
     {
@@ -22,7 +24,7 @@
       "st": "urn:hostwatch:device:HostWatchNode:1"
     }
   ],
-  "version": "2026.12.0",
+  "version": "2026.12.1",
   "zeroconf": [
     "_hostwatch._tcp.local."
   ]

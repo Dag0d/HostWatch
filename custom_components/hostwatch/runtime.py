@@ -2,50 +2,61 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import DOMAIN, SIGNAL_NODE_UPDATED
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class HostWatchRuntime:
     """Keep latest node state in memory for push-updated entities."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, node: dict[str, Any]) -> None:
         self.hass = hass
-        self._states: dict[str, dict[str, Any]] = {}
-        self._command_outputs: dict[str, dict[str, str]] = {}
+        self.node_id = node["node_id"]
+        self._state = deepcopy(node)
+        self._command_outputs: dict[str, str] = {}
 
-    def get_state(self, node_id: str) -> dict[str, Any]:
+    def get_state(self) -> dict[str, Any]:
         """Return the latest known state for a node."""
-        return deepcopy(self._states.get(node_id, {}))
+        return deepcopy(self._state)
 
-    def update_node(self, node_id: str, patch: dict[str, Any]) -> None:
+    @property
+    def online(self) -> bool:
+        """Return whether the node is reachable."""
+        return self._state.get("online") is True
+
+    def update(self, patch: dict[str, Any]) -> None:
         """Merge a patch into node state and notify listeners."""
-        current = self._states.setdefault(node_id, {})
-        _deep_merge(current, patch)
-        async_dispatcher_send(self.hass, SIGNAL_NODE_UPDATED.format(node_id=node_id))
+        was_online = self.online
+        was_seen = self._state.get("last_seen") is not None
+        _deep_merge(self._state, deepcopy(patch))
+        if self.online != was_online:
+            name = self._state.get("node_name", self.node_id)
+            if not self.online:
+                _LOGGER.info("Lost contact with HostWatch node %s", name)
+            elif was_seen:
+                _LOGGER.info("Restored contact with HostWatch node %s", name)
+        async_dispatcher_send(self.hass, SIGNAL_NODE_UPDATED.format(node_id=self.node_id))
 
-    def remove_node(self, node_id: str) -> None:
-        """Remove a node from runtime state."""
-        self._states.pop(node_id, None)
-        self._command_outputs.pop(node_id, None)
-
-    def append_command_output(self, node_id: str, run_id: str, output: str) -> None:
+    def append_command_output(self, run_id: str, output: str) -> None:
         """Keep command output only in memory for currently open maintenance pages."""
-        node_outputs = self._command_outputs.setdefault(node_id, {})
-        node_outputs[run_id] = node_outputs.get(run_id, "") + output
+        self._command_outputs[run_id] = self._command_outputs.get(run_id, "") + output
 
-    def set_command_output(self, node_id: str, run_id: str, output: str) -> None:
+    def set_command_output(self, run_id: str, output: str) -> None:
         """Replace transient command output with a node-provided snapshot."""
-        self._command_outputs.setdefault(node_id, {})[run_id] = output
+        self._command_outputs[run_id] = output
 
-    def get_command_output(self, node_id: str, run_id: str) -> str | None:
+    def get_command_output(self, run_id: str) -> str | None:
         """Return transient command output if available."""
-        return self._command_outputs.get(node_id, {}).get(run_id)
+        return self._command_outputs.get(run_id)
 
 
 def _deep_merge(target: dict[str, Any], patch: dict[str, Any]) -> None:
@@ -56,6 +67,12 @@ def _deep_merge(target: dict[str, Any], patch: dict[str, Any]) -> None:
         target[key] = value
 
 
-def get_runtime(hass: HomeAssistant) -> HostWatchRuntime:
-    """Return the shared runtime."""
-    return hass.data[DOMAIN]["runtime"]
+type HostWatchConfigEntry = ConfigEntry[HostWatchRuntime]
+
+
+def get_node_runtime(hass: HomeAssistant, node_id: str) -> HostWatchRuntime | None:
+    """Find the runtime for a loaded node from a domain-level handler."""
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if entry.data.get("node_id") == node_id:
+            return entry.runtime_data
+    return None

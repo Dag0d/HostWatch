@@ -6,18 +6,22 @@ import asyncio
 import html
 import inspect
 import json
-from pathlib import Path
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 
 from .const import DOMAIN, MAINTENANCE_MODE_SECONDS, SIGNAL_COMMAND_RUN_UPDATED
-from .runtime import get_runtime
+from .runtime import get_node_runtime
 from .storage import get_storage
 
 PANEL_TRANSLATIONS_DIR = Path(__file__).with_name("panel_translations")
@@ -125,7 +129,6 @@ def async_notify_command_run_updated(hass: HomeAssistant, node_id: str) -> None:
 
 def get_available_commands(node: dict[str, Any]) -> list[dict[str, Any]]:
     """Return commands available for this node."""
-    capabilities = node.get("capabilities", {})
     commands: list[dict[str, Any]] = []
     for command_type, description in COMMANDS.items():
         if description.get("requires_raspberry_pi_bootloader") and not _has_raspberry_pi_bootloader(node):
@@ -203,7 +206,12 @@ def _command_params(command: dict[str, Any], payload: dict[str, Any]) -> dict[st
 
 class _HostWatchAdminView(HomeAssistantView):
     requires_auth = True
-    requires_admin = True
+
+    @staticmethod
+    def require_admin(request: web.Request) -> None:
+        user = request.get(KEY_HASS_USER)
+        if user is None or not user.is_admin:
+            raise web.HTTPForbidden
 
 
 class HostWatchMaintenancePageView(_HostWatchAdminView):
@@ -212,7 +220,6 @@ class HostWatchMaintenancePageView(_HostWatchAdminView):
     url = "/hostwatch/maintenance/{node_id}"
     name = "api:hostwatch:maintenance"
     requires_auth = False
-    requires_admin = False
 
     async def get(self, request: web.Request, node_id: str) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
@@ -234,6 +241,7 @@ class HostWatchMaintenanceStateView(_HostWatchAdminView):
     name = "api:hostwatch:maintenance:state"
 
     async def get(self, request: web.Request, node_id: str) -> web.Response:
+        self.require_admin(request)
         hass: HomeAssistant = request.app["hass"]
         storage = get_storage(hass)
         node = storage.get_node(node_id)
@@ -249,6 +257,7 @@ class HostWatchMaintenanceCommandView(_HostWatchAdminView):
     name = "api:hostwatch:maintenance:command"
 
     async def post(self, request: web.Request, node_id: str) -> web.Response:
+        self.require_admin(request)
         hass: HomeAssistant = request.app["hass"]
         storage = get_storage(hass)
         node = storage.get_node(node_id)
@@ -284,6 +293,7 @@ class HostWatchMaintenanceOutputView(_HostWatchAdminView):
     name = "api:hostwatch:maintenance:output"
 
     async def post(self, request: web.Request, node_id: str, run_id: str) -> web.Response:
+        self.require_admin(request)
         hass: HomeAssistant = request.app["hass"]
         storage = get_storage(hass)
         node = storage.get_node(node_id)
@@ -294,7 +304,8 @@ class HostWatchMaintenanceOutputView(_HostWatchAdminView):
         run = storage.get_command_run(node_id, run_id)
         if run is None:
             return web.json_response({"error": "unknown_run"}, status=404)
-        cached_output = get_runtime(hass).get_command_output(node_id, run_id)
+        runtime = get_node_runtime(hass, node_id)
+        cached_output = runtime.get_command_output(run_id) if runtime else None
         if cached_output is not None:
             return web.json_response({"status": "available", "output": cached_output})
         await storage.async_enqueue_command(
@@ -316,7 +327,6 @@ class HostWatchMaintenanceEventsView(_HostWatchAdminView):
     url = "/api/hostwatch/maintenance/{node_id}/events"
     name = "api:hostwatch:maintenance:events"
     requires_auth = False
-    requires_admin = False
 
     async def get(self, request: web.Request, node_id: str) -> web.WebSocketResponse:
         hass: HomeAssistant = request.app["hass"]
@@ -324,7 +334,7 @@ class HostWatchMaintenanceEventsView(_HostWatchAdminView):
         if storage.get_node(node_id) is None:
             raise web.HTTPNotFound()
 
-        ws = web.WebSocketResponse(heartbeat=30)
+        ws = web.WebSocketResponse()
         await ws.prepare(request)
         if not await _websocket_authenticate_admin(hass, ws):
             await ws.close(code=1008, message=b"unauthorized")
@@ -341,24 +351,34 @@ class HostWatchMaintenanceEventsView(_HostWatchAdminView):
             SIGNAL_COMMAND_RUN_UPDATED.format(node_id=node_id),
             _handle_update,
         )
+        async def watch_close() -> None:
+            async for _message in ws:
+                pass
+
+        receive_task = asyncio.create_task(watch_close())
         try:
             await _send_ws_runs(ws, _runs_payload(hass, storage, node_id))
-            while True:
+            while not ws.closed:
+                update_task = asyncio.create_task(event.wait())
                 try:
-                    await asyncio.wait_for(event.wait(), timeout=30)
-                except asyncio.TimeoutError:
-                    if ws.closed:
-                        break
+                    done, _ = await asyncio.wait(
+                        (receive_task, update_task), timeout=30,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    update_task.cancel()
+                    await asyncio.gather(update_task, return_exceptions=True)
+                if receive_task in done or ws.closed:
+                    break
+                if not done:
                     await ws.send_json({"type": "keepalive"})
                     continue
                 event.clear()
-                if ws.closed:
-                    break
                 await _send_ws_runs(ws, _runs_payload(hass, storage, node_id))
-        except (asyncio.CancelledError, ConnectionResetError):
-            raise
         finally:
             unsubscribe()
+            receive_task.cancel()
+            await asyncio.gather(receive_task, return_exceptions=True)
             await ws.close()
         return ws
 
@@ -369,10 +389,13 @@ class HostWatchMaintenanceTranslationsView(_HostWatchAdminView):
     url = "/api/hostwatch/maintenance/i18n/{language}"
     name = "api:hostwatch:maintenance:i18n"
     requires_auth = False
-    requires_admin = False
 
     async def get(self, request: web.Request, language: str) -> web.Response:
-        return web.json_response(_load_panel_translations(_normalize_language_tag(language)))
+        hass: HomeAssistant = request.app["hass"]
+        translations = await hass.async_add_executor_job(
+            _load_panel_translations, _normalize_language_tag(language)
+        )
+        return web.json_response(translations)
 
 
 def _state_payload(hass: HomeAssistant, storage: Any, node: dict[str, Any]) -> dict[str, Any]:
@@ -401,9 +424,10 @@ def _runs_payload(hass: HomeAssistant, storage: Any, node_id: str) -> list[dict[
     runs = storage.get_recent_command_runs(node_id)
     if not storage.is_maintenance_enabled(node_id):
         return runs
-    runtime = get_runtime(hass)
+    if (runtime := get_node_runtime(hass, node_id)) is None:
+        return runs
     for run in runs:
-        output = runtime.get_command_output(node_id, run["id"])
+        output = runtime.get_command_output(run["id"])
         if output is not None:
             run["output"] = output
     return runs
@@ -416,7 +440,7 @@ async def _send_ws_runs(ws: web.WebSocketResponse, runs: list[dict[str, Any]]) -
 async def _websocket_authenticate_admin(hass: HomeAssistant, ws: web.WebSocketResponse) -> bool:
     try:
         message = await asyncio.wait_for(ws.receive(), timeout=10)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return False
     if message.type != web.WSMsgType.TEXT:
         return False
@@ -424,7 +448,7 @@ async def _websocket_authenticate_admin(hass: HomeAssistant, ws: web.WebSocketRe
         payload = json.loads(message.data)
     except ValueError:
         return False
-    if payload.get("type") != "auth":
+    if not isinstance(payload, dict) or payload.get("type") != "auth":
         return False
     return await _token_is_admin(hass, payload.get("access_token"))
 

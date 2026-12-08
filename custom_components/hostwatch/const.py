@@ -33,6 +33,13 @@ CONF_METRICS_WEBHOOK_URL = "metrics_webhook_url"
 CONF_COMMAND_RESULT_WEBHOOK_URL = "command_result_webhook_url"
 CONF_COMMAND_POLL_WEBHOOK_URL = "command_poll_webhook_url"
 
+NODE_WEBHOOKS = {
+    CONF_HEARTBEAT_WEBHOOK_ID: "Heartbeat",
+    CONF_METRICS_WEBHOOK_ID: "Metrics",
+    CONF_COMMAND_RESULT_WEBHOOK_ID: "Command Result",
+    CONF_COMMAND_POLL_WEBHOOK_ID: "Command Poll",
+}
+
 SERVICE_GET_APT_SUMMARY = "get_apt_summary"
 SERVICE_GET_BOOTLOADER_SUMMARY = "get_bootloader_summary"
 SERVICE_REFRESH_AGENT_UPDATES = "refresh_agent_updates"

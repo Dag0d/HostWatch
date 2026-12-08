@@ -34,7 +34,7 @@ The custom integration manages:
 - sensors, binary sensors, and the maintenance mode button
 - update entities for signed agent releases
 - the proxied maintenance panel inside Home Assistant
-- weekly APT and Raspberry Pi bootloader summaries
+- on-demand APT and Raspberry Pi bootloader summaries
 
 ## Discovery and Pairing
 
@@ -75,6 +75,11 @@ The agent periodically sends:
 ### Direction: Home Assistant to Node
 
 Home Assistant exposes webhook endpoints only. The agent actively polls the command-poll webhook and retrieves exactly one pending command at a time.
+
+Each loaded config entry owns its runtime state and webhook registrations.
+Home Assistant validates the saved pairing before loading the entry. The node
+does not need to be online at setup because it initiates all runtime traffic.
+Unloading an entry detaches its webhooks without deleting the saved pairing.
 
 Runtime communication uses:
 
@@ -123,7 +128,7 @@ Not every node exposes every command. Raspberry Pi-specific features appear only
 
 The integration creates entities only for data that the node actually provides. That includes:
 
-- sensors for CPU, memory, root filesystem, uptime, APT status, and optional temperatures
+- sensors for CPU, memory, root filesystem, last boot, APT status, and optional temperatures
 - binary sensors for online state, APT updates, and Raspberry Pi bootloader updates
 - a button to enable maintenance mode
 - an update entity for the signed HostWatch agent release channel
@@ -177,7 +182,7 @@ The integration uses:
 - webhooks
 - the device registry
 - the entity registry
-- weekly notifications through `persistent_notification`
+- optional summary notifications through `persistent_notification`
 - an internal maintenance endpoint at `/hostwatch/maintenance/<node_id>`
 
 ## Current Release Readiness

@@ -9,6 +9,22 @@
         "data": {
           "host": "Host or IP address",
           "port": "Pairing port"
+        },
+        "data_description": {
+          "host": "Use the address of the Linux host running the agent in pairing mode.",
+          "port": "Keep the default of 48221 unless the agent uses a different pairing port."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect HostWatch node",
+        "description": "Start `hostwatch-agent pair` on the same node. Enter its address and approve the request on the node. Its entities and their IDs will be kept.",
+        "data": {
+          "host": "Host or IP address",
+          "port": "Pairing port"
+        },
+        "data_description": {
+          "host": "Use the current address of the already paired node.",
+          "port": "Use the default unless you changed the agent pairing port."
         }
       },
       "discovered": {
@@ -18,7 +34,13 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to the node.",
-      "unknown": "Waiting for local approval on the node. Confirm the request there and try again."
+      "approval_pending": "Waiting for local approval on the node. Confirm the request there and try again."
+    },
+    "abort": {
+      "already_configured": "This node is already configured.",
+      "already_in_progress": "Pairing is already in progress for this node.",
+      "unique_id_mismatch": "That is a different HostWatch node. Start pairing on the node you want to reconnect.",
+      "cannot_connect": "Could not determine the address of the discovered node."
     }
   },
   "entity": {
@@ -80,9 +102,6 @@
       },
       "fs_root_available_bytes": {
         "name": "Root Filesystem Available"
-      },
-      "uptime_seconds": {
-        "name": "Uptime"
       },
       "boot_time": {
         "name": "Last Boot"
@@ -175,6 +194,18 @@
     }
   },
   "exceptions": {
+    "invalid_pairing": {
+      "message": "The stored HostWatch pairing is missing or inconsistent. Reconnect this node to restore the pairing."
+    },
+    "release_refresh_failed": {
+      "message": "Could not load a signed HostWatch agent release from GitHub. Try again later."
+    },
+    "no_apt_targets": {
+      "message": "There are no HostWatch nodes that can accept an APT update check."
+    },
+    "update_not_available": {
+      "message": "The requested update is not available for this node."
+    },
     "unknown_device_id": {
       "message": "Unknown device ID: {device_id}"
     },

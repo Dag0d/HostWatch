@@ -6,6 +6,7 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -41,7 +42,7 @@ class AgentReleaseManager:
         """Return the last refresh error, if any."""
         return self._last_error
 
-    async def async_refresh(self) -> None:
+    async def async_refresh(self) -> bool:
         """Refresh the cached release information from GitHub."""
         session = async_get_clientsession(self.hass)
         try:
@@ -51,30 +52,35 @@ class AgentReleaseManager:
                     "Accept": "application/vnd.github+json",
                     "User-Agent": "HostWatch-Home-Assistant",
                 },
+                timeout=15,
                 raise_for_status=True,
             ) as response:
                 payload = await response.json()
-        except Exception as exc:  # noqa: BLE001
-            self._last_error = str(exc)
-            _LOGGER.warning("Failed to refresh HostWatch agent release metadata: %s", exc)
-            return
+        except (ClientError, TimeoutError, ValueError) as exc:
+            return self._refresh_failed(str(exc) or type(exc).__name__)
 
         release = _parse_release(payload)
         if release is None:
-            self._last_error = "latest GitHub release does not contain signed agent assets"
-            _LOGGER.warning("Latest GitHub release does not contain complete signed HostWatch agent assets")
-            return
+            return self._refresh_failed("latest GitHub release does not contain signed agent assets")
         self._release = release
+        if self._last_error is not None:
+            _LOGGER.info("Restored access to HostWatch agent release metadata")
         self._last_error = None
         async_dispatcher_send(self.hass, SIGNAL_AGENT_RELEASE_UPDATED)
+        return True
+
+    def _refresh_failed(self, error: str) -> bool:
+        if self._last_error is None:
+            _LOGGER.info("Cannot refresh HostWatch agent release metadata: %s", error)
+        self._last_error = error
+        return False
 
 
 def _normalize_version(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     normalized = value.strip()
-    if normalized.startswith("v"):
-        normalized = normalized[1:]
+    normalized = normalized.removeprefix("v")
     return normalized or None
 
 
@@ -97,28 +103,30 @@ def compare_versions(left: str | None, right: str | None) -> int:
     return (padded_left > padded_right) - (padded_left < padded_right)
 
 
-def _parse_release(payload: dict[str, Any]) -> dict[str, Any] | None:
+def _parse_release(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
     version = _normalize_version(payload.get("tag_name") or payload.get("name"))
     if not version:
         return None
     assets = payload.get("assets", [])
+    if not isinstance(assets, list):
+        return None
+    names = {
+        asset["name"] for asset in assets
+        if isinstance(asset, dict) and isinstance(asset.get("name"), str)
+    }
     manifest = any(
-        isinstance(asset.get("name"), str)
-        and asset["name"].startswith(AGENT_RELEASE_MANIFEST_PREFIX)
-        and asset["name"].endswith(".json")
-        for asset in assets
+        name.startswith(AGENT_RELEASE_MANIFEST_PREFIX) and name.endswith(".json")
+        for name in names
     )
     signature = any(
-        isinstance(asset.get("name"), str)
-        and asset["name"].startswith(AGENT_RELEASE_MANIFEST_PREFIX)
-        and asset["name"].endswith(".sig")
-        for asset in assets
+        name.startswith(AGENT_RELEASE_MANIFEST_PREFIX) and name.endswith(".sig")
+        for name in names
     )
     tarball = any(
-        isinstance(asset.get("name"), str)
-        and asset["name"].startswith(AGENT_RELEASE_TARBALL_PREFIX)
-        and asset["name"].endswith(".tar.gz")
-        for asset in assets
+        name.startswith(AGENT_RELEASE_TARBALL_PREFIX) and name.endswith(".tar.gz")
+        for name in names
     )
     if not (manifest and signature and tarball):
         return None
@@ -146,6 +154,7 @@ async def async_setup_release_manager(hass: HomeAssistant) -> None:
         hass,
         handle_refresh,
         timedelta(seconds=AGENT_RELEASE_REFRESH_SECONDS),
+        cancel_on_shutdown=True,
     )
 
 

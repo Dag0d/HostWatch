@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import uuid
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
-import uuid
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -37,25 +37,6 @@ class HostWatchStorage:
     def get_node(self, node_id: str) -> dict[str, Any] | None:
         """Return a node by id."""
         return deepcopy(self._data["nodes"].get(node_id))
-
-    def get_node_by_secret(self, node_id: str, secret: str) -> dict[str, Any] | None:
-        """Return a node if the shared secret matches."""
-        node = self._data["nodes"].get(node_id)
-        if not node or node.get("node_secret") != secret:
-            return None
-        return deepcopy(node)
-
-    def get_node_by_webhook_id(self, webhook_id: str) -> dict[str, Any] | None:
-        """Return a node that owns the given webhook id."""
-        for node in self._data["nodes"].values():
-            if webhook_id in {
-                node.get("heartbeat_webhook_id"),
-                node.get("metrics_webhook_id"),
-                node.get("command_result_webhook_id"),
-                node.get("command_poll_webhook_id"),
-            }:
-                return deepcopy(node)
-        return None
 
     def iter_nodes(self) -> list[dict[str, Any]]:
         """Return all stored nodes."""

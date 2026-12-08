@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["custom_components.hostwatch"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true

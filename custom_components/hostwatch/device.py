@@ -38,9 +38,9 @@ def hostwatch_device_info(hass: HomeAssistant, node: dict[str, Any]) -> DeviceIn
     )
 
 
-def _maintenance_url(hass: HomeAssistant, node_id: str) -> str:
+def _maintenance_url(hass: HomeAssistant, node_id: str) -> str | None:
     path = f"/hostwatch/maintenance/{node_id}"
     try:
         return f"{get_url(hass, allow_internal=True, allow_external=True, prefer_external=True)}{path}"
     except NoURLAvailableError:
-        return path
+        return None

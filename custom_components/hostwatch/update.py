@@ -5,33 +5,42 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.update import (
+    UpdateDeviceClass,
+    UpdateEntity,
+    UpdateEntityFeature,
+)
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import SIGNAL_AGENT_RELEASE_UPDATED, SIGNAL_COMMAND_RUN_UPDATED, SIGNAL_NODE_UPDATED
+from .const import (
+    DOMAIN,
+    SIGNAL_AGENT_RELEASE_UPDATED,
+    SIGNAL_COMMAND_RUN_UPDATED,
+    SIGNAL_NODE_UPDATED,
+)
 from .device import hostwatch_device_info
 from .entity_ids import suggested_object_id
 from .maintenance import async_notify_command_run_updated
 from .release import compare_versions, get_release_manager
-from .runtime import get_runtime
+from .runtime import HostWatchConfigEntry
 from .storage import get_storage
+
+PARALLEL_UPDATES = 1
 
 STALE_COMMAND_RUN_AFTER = timedelta(hours=2)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HostWatchConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HostWatch update entities for one node."""
-    node = get_storage(hass).get_node(entry.data["node_id"])
-    if node is None:
-        return
+    node = entry.runtime_data.get_state()
     async_add_entities(
         [
             HostWatchAgentUpdateEntity(hass, entry, node),
@@ -52,15 +61,14 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
         | UpdateEntityFeature.RELEASE_NOTES
     )
     _attr_should_poll = False
-    _attr_available = True
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, node: dict[str, Any]) -> None:
+    def __init__(self, hass: HomeAssistant, entry: HostWatchConfigEntry, node: dict[str, Any]) -> None:
         self.hass = hass
         self._node_id = entry.data["node_id"]
         self._node = node
-        self._state = get_runtime(hass).get_state(self._node_id) or node
-        self._attr_in_progress = False
-        self._pending_target_version: str | None = None
+        self._runtime = entry.runtime_data
+        self._state = self._runtime.get_state()
+        self._queueing_install = False
         self._attr_unique_id = f"{self._node_id}_agent"
         self._attr_device_info = hostwatch_device_info(hass, node)
         self._sync_attrs()
@@ -73,6 +81,7 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
     def _sync_attrs(self) -> None:
         """Synchronize Home Assistant update attributes from in-memory state."""
         release = get_release_manager(self.hass).release
+        self._attr_available = self._runtime.online
         self._attr_installed_version = self._state.get("agent_version")
         self._attr_latest_version = release.get("version") if release else None
         notes = release.get("release_notes") if release else None
@@ -84,21 +93,10 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
         """Return whether an agent update command is currently queued or running in storage."""
         return _has_active_command_run(self.hass, self._node_id, "agent_update")
 
-    def _refresh_pending_install_state(self) -> None:
-        """Drop the optimistic install state once storage or node state confirms progress/completion."""
-        if self._has_running_update_command():
-            self._attr_in_progress = True
-            return
-        if (
-            self._pending_target_version
-            and self._attr_installed_version
-            and compare_versions(self._attr_installed_version, self._pending_target_version) >= 0
-        ):
-            self._attr_in_progress = False
-            self._pending_target_version = None
-            return
-        self._attr_in_progress = False
-        self._pending_target_version = None
+    @property
+    def in_progress(self) -> bool:
+        """Report queued and running installs after the HA install call returns."""
+        return self._queueing_install or self._has_running_update_command()
 
     @property
     def latest_version_is_skipped(self) -> bool:
@@ -114,19 +112,19 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         """Queue a signed agent update for this node."""
-        target_version = version or self._attr_latest_version
-        if not target_version:
-            return
-        self._attr_in_progress = True
-        self._pending_target_version = target_version
+        target_version = self._attr_latest_version
+        if not target_version or (version is not None and version != target_version):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="update_not_available"
+            )
+        self._queueing_install = True
         self.async_write_ha_state()
-        await get_storage(self.hass).async_create_command_run(
-            self._node_id,
-            "agent_update",
-            params={"version": target_version},
-        )
+        try:
+            await _async_queue_install(self.hass, self._node_id, "agent_update", version=target_version)
+        finally:
+            self._queueing_install = False
+            self.async_write_ha_state()
         async_notify_command_run_updated(self.hass, self._node_id)
-        self.async_write_ha_state()
 
     async def async_release_notes(self) -> str | None:
         """Return the full release notes for the latest agent update."""
@@ -139,21 +137,18 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
 
         @callback
         def handle_node_update() -> None:
-            self._state = get_runtime(self.hass).get_state(self._node_id)
+            self._state = self._runtime.get_state()
             self._sync_attrs()
-            self._refresh_pending_install_state()
             self.async_write_ha_state()
 
         @callback
         def handle_release_update() -> None:
             self._sync_attrs()
-            self._refresh_pending_install_state()
             self.async_write_ha_state()
 
         @callback
         def handle_command_update() -> None:
             self._sync_attrs()
-            self._refresh_pending_install_state()
             self.async_write_ha_state()
 
         self.async_on_remove(
@@ -191,13 +186,13 @@ class HostWatchAptUpdateEntity(UpdateEntity):
     )
     _attr_should_poll = False
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, node: dict[str, Any]) -> None:
+    def __init__(self, hass: HomeAssistant, entry: HostWatchConfigEntry, node: dict[str, Any]) -> None:
         self.hass = hass
         self._node_id = entry.data["node_id"]
         self._node = node
-        self._state = get_runtime(hass).get_state(self._node_id) or node
-        self._attr_in_progress = False
-        self._pending_target_marker: str | None = None
+        self._runtime = entry.runtime_data
+        self._state = self._runtime.get_state()
+        self._queueing_install = False
         self._installed_marker: str | None = None
         self._latest_marker: str | None = None
         self._attr_unique_id = f"{self._node_id}_apt_packages"
@@ -213,7 +208,7 @@ class HostWatchAptUpdateEntity(UpdateEntity):
         """Synchronize Home Assistant update attributes from the current node state."""
         apt_state = _apt_state(self._state)
         snapshot = _apt_update_snapshot(self._state)
-        self._attr_available = apt_state.get("supported") is not False
+        self._attr_available = self._runtime.online and apt_state.get("supported") is not False
         self._installed_marker = _apt_installed_marker(apt_state, snapshot)
         self._latest_marker = _apt_latest_marker(apt_state, snapshot, self._installed_marker)
         self._attr_installed_version = _format_marker(self._installed_marker)
@@ -226,21 +221,10 @@ class HostWatchAptUpdateEntity(UpdateEntity):
         """Return whether an APT upgrade command is currently queued or running in storage."""
         return _has_active_command_run(self.hass, self._node_id, "apt_upgrade")
 
-    def _refresh_pending_install_state(self) -> None:
-        """Drop the optimistic install state once storage or node state confirms progress/completion."""
-        if self._has_running_update_command():
-            self._attr_in_progress = True
-            return
-        if (
-            self._pending_target_marker
-            and self._installed_marker
-            and _compare_markers(self._installed_marker, self._pending_target_marker) >= 0
-        ):
-            self._attr_in_progress = False
-            self._pending_target_marker = None
-            return
-        self._attr_in_progress = False
-        self._pending_target_marker = None
+    @property
+    def in_progress(self) -> bool:
+        """Report queued and running installs after the HA install call returns."""
+        return self._queueing_install or self._has_running_update_command()
 
     @property
     def latest_version_is_skipped(self) -> bool:
@@ -256,16 +240,18 @@ class HostWatchAptUpdateEntity(UpdateEntity):
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         """Queue an APT upgrade for this node when a prepared snapshot shows updates."""
-        if not self._latest_marker or not self._installed_marker:
-            return
-        if _compare_markers(self._installed_marker, self._latest_marker) >= 0:
-            return
-        self._attr_in_progress = True
-        self._pending_target_marker = self._latest_marker
+        if self.installed_version_is_latest is not False:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="update_not_available"
+            )
+        self._queueing_install = True
         self.async_write_ha_state()
-        await get_storage(self.hass).async_create_command_run(self._node_id, "apt_upgrade")
+        try:
+            await _async_queue_install(self.hass, self._node_id, "apt_upgrade")
+        finally:
+            self._queueing_install = False
+            self.async_write_ha_state()
         async_notify_command_run_updated(self.hass, self._node_id)
-        self.async_write_ha_state()
 
     async def async_release_notes(self) -> str | None:
         """Return the full APT upgrade preview for the latest prepared snapshot."""
@@ -282,15 +268,13 @@ class HostWatchAptUpdateEntity(UpdateEntity):
 
         @callback
         def handle_node_update() -> None:
-            self._state = get_runtime(self.hass).get_state(self._node_id)
+            self._state = self._runtime.get_state()
             self._sync_attrs()
-            self._refresh_pending_install_state()
             self.async_write_ha_state()
 
         @callback
         def handle_command_update() -> None:
             self._sync_attrs()
-            self._refresh_pending_install_state()
             self.async_write_ha_state()
 
         self.async_on_remove(
@@ -306,6 +290,15 @@ class HostWatchAptUpdateEntity(UpdateEntity):
                 SIGNAL_COMMAND_RUN_UPDATED.format(node_id=self._node_id),
                 handle_command_update,
             )
+        )
+
+
+async def _async_queue_install(
+    hass: HomeAssistant, node_id: str, command_type: str, **params: Any
+) -> None:
+    if await get_storage(hass).async_create_command_run(node_id, command_type, params=params) is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="no_matching_hostwatch_nodes"
         )
 
 

@@ -8,30 +8,42 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
     DOMAIN,
     NODE_OFFLINE_AFTER_SECONDS,
+    NODE_WEBHOOKS,
     PLATFORMS,
-    SERVICE_REFRESH_AGENT_UPDATES,
     SERVICE_GET_APT_SUMMARY,
     SERVICE_GET_BOOTLOADER_SUMMARY,
     SERVICE_PREPARE_APT_UPDATES,
+    SERVICE_REFRESH_AGENT_UPDATES,
 )
 from .maintenance import async_notify_command_run_updated, async_setup_maintenance
 from .notifications import (
+    async_prepare_notification_language,
     async_validate_notification_translations,
-    get_target_nodes,
     get_apt_summary,
     get_bootloader_summary,
+    get_target_nodes,
 )
 from .release import async_setup_release_manager, get_release_manager
-from .runtime import HostWatchRuntime, get_runtime
+from .runtime import HostWatchConfigEntry, HostWatchRuntime, get_node_runtime
 from .storage import async_ensure_storage, get_storage
-from .webhooks import async_register_node_webhooks, async_setup_webhooks, async_unregister_node_webhooks
+from .webhooks import async_register_node_webhooks
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 SUMMARY_SERVICE_SCHEMA = vol.Schema(
@@ -51,9 +63,7 @@ TARGET_SERVICE_SCHEMA = vol.Schema(
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up HostWatch domain."""
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN].setdefault("runtime", HostWatchRuntime(hass))
     await async_ensure_storage(hass)
-    await async_setup_webhooks(hass)
     await async_setup_maintenance(hass)
     await async_setup_release_manager(hass)
     await async_validate_notification_translations(hass)
@@ -65,9 +75,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             hass,
             handle_stale_nodes,
             timedelta(seconds=15),
+            cancel_on_shutdown=True,
         )
     if not hass.services.has_service(DOMAIN, SERVICE_GET_APT_SUMMARY):
         async def handle_get_apt_summary(call: ServiceCall) -> ServiceResponse:
+            if call.data["create_notification"]:
+                await async_prepare_notification_language(hass)
             response = get_apt_summary(
                 hass,
                 device_ids=_device_ids_from_call(call),
@@ -85,6 +98,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         )
     if not hass.services.has_service(DOMAIN, SERVICE_GET_BOOTLOADER_SUMMARY):
         async def handle_get_bootloader_summary(call: ServiceCall) -> ServiceResponse:
+            if call.data["create_notification"]:
+                await async_prepare_notification_language(hass)
             response = get_bootloader_summary(
                 hass,
                 device_ids=_device_ids_from_call(call),
@@ -102,7 +117,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         )
     if not hass.services.has_service(DOMAIN, SERVICE_REFRESH_AGENT_UPDATES):
         async def handle_refresh_agent_updates(_call) -> None:
-            await get_release_manager(hass).async_refresh()
+            if not await get_release_manager(hass).async_refresh():
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="release_refresh_failed"
+                )
 
         hass.services.async_register(
             DOMAIN,
@@ -115,6 +133,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             queued_nodes: list[dict[str, Any]] = []
             storage = get_storage(hass)
             for node in nodes:
+                if (
+                    node.get("capabilities", {}).get("apt") is False
+                    or node.get("metrics", {}).get("updates", {}).get("apt", {}).get("supported") is False
+                ):
+                    continue
                 run = await storage.async_create_command_run(node["node_id"], "prepare_apt_update")
                 if run is None:
                     continue
@@ -125,6 +148,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                         "node_name": node.get("node_name", node["node_id"]),
                         "run_id": run["id"],
                     }
+                )
+            if not queued_nodes:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="no_apt_targets"
                 )
             response = {
                 "command_type": "prepare_apt_update",
@@ -156,7 +183,6 @@ async def _async_mark_stale_nodes(hass: HomeAssistant, now: datetime) -> None:
     """Mark nodes offline if no data has arrived within the expected window."""
     storage = get_storage(hass)
     cutoff = now.astimezone(UTC) - timedelta(seconds=NODE_OFFLINE_AFTER_SECONDS)
-    runtime = get_runtime(hass)
     for snapshot in storage.iter_nodes():
         node_id = snapshot["node_id"]
         # A heartbeat may have arrived while saving an earlier node.
@@ -165,7 +191,8 @@ async def _async_mark_stale_nodes(hass: HomeAssistant, now: datetime) -> None:
             continue
         if _parse_timestamp(node.get("last_seen")) >= cutoff:
             continue
-        runtime.update_node(node_id, {"online": False})
+        if runtime := get_node_runtime(hass, node_id):
+            runtime.update({"online": False})
         await storage.async_update_status(node_id, online=False)
 
 
@@ -181,30 +208,35 @@ def _parse_timestamp(value: Any) -> datetime:
     return parsed.astimezone(UTC)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: HostWatchConfigEntry) -> bool:
     """Set up a HostWatch config entry."""
-    node = get_storage(hass).get_node(entry.data["node_id"])
-    if node is not None:
-        get_runtime(hass).update_node(entry.data["node_id"], node)
-        await async_register_node_webhooks(hass, node)
+    node_id = entry.data.get("node_id")
+    node = get_storage(hass).get_node(node_id) if isinstance(node_id, str) else None
+    if node is None or not _has_valid_pairing(entry, node):
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="invalid_pairing"
+        )
+
+    entry.runtime_data = HostWatchRuntime(hass, node)
+    async_register_node_webhooks(hass, entry, node)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
+def _has_valid_pairing(entry: ConfigEntry, node: dict[str, Any]) -> bool:
+    for key in ("node_secret", *NODE_WEBHOOKS):
+        value = node.get(key)
+        if not isinstance(value, str) or not value or value != entry.data.get(key):
+            return False
+    return len({node[key] for key in NODE_WEBHOOKS}) == len(NODE_WEBHOOKS)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a HostWatch config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        node = get_storage(hass).get_node(entry.data["node_id"])
-        if node is not None:
-            await async_unregister_node_webhooks(hass, node)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove a HostWatch config entry and its stored node data."""
-    node = get_storage(hass).get_node(entry.data["node_id"])
-    if node is not None:
-        await async_unregister_node_webhooks(hass, node)
-    await get_storage(hass).async_delete_node(entry.data["node_id"])
-    get_runtime(hass).remove_node(entry.data["node_id"])
+    if isinstance(node_id := entry.data.get("node_id"), str):
+        await get_storage(hass).async_delete_node(node_id)

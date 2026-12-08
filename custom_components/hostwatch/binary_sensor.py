@@ -10,7 +10,6 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -19,8 +18,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import SIGNAL_NODE_UPDATED
 from .device import hostwatch_device_info
 from .entity_ids import suggested_object_id
-from .runtime import get_runtime
-from .storage import get_storage
+from .runtime import HostWatchConfigEntry
+
+PARALLEL_UPDATES = 0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -58,17 +58,12 @@ BINARY_SENSORS: tuple[HostWatchBinarySensorDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HostWatchConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HostWatch binary sensors from a config entry."""
-    node_id = entry.data["node_id"]
-    node = get_storage(hass).get_node(node_id)
-    if node is None:
-        return
-
     manager = HostWatchBinarySensorManager(hass, entry, async_add_entities)
-    await manager.async_initialize(node)
+    await manager.async_initialize(entry.runtime_data.get_state())
     entry.async_on_unload(manager.async_unload)
 
 
@@ -78,7 +73,7 @@ class HostWatchBinarySensorManager:
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         async_add_entities: AddEntitiesCallback,
     ) -> None:
         self.hass = hass
@@ -93,7 +88,7 @@ class HostWatchBinarySensorManager:
 
         @callback
         def handle_update() -> None:
-            state = get_runtime(self.hass).get_state(self.node_id)
+            state = self.entry.runtime_data.get_state()
             self._maybe_add_entities(state)
 
         self._unsubscribe = async_dispatcher_connect(
@@ -124,11 +119,12 @@ class HostWatchBinarySensor(BinarySensorEntity):
 
     entity_description: HostWatchBinarySensorDescription
     _attr_has_entity_name = True
+    _attr_should_poll = False
 
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         description: HostWatchBinarySensorDescription,
         node: dict[str, Any],
     ) -> None:
@@ -138,7 +134,12 @@ class HostWatchBinarySensor(BinarySensorEntity):
         self._node_id = entry.data["node_id"]
         self._attr_unique_id = f"{self._node_id}_{description.key}"
         self._attr_device_info = hostwatch_device_info(hass, node)
-        self._state = get_runtime(hass).get_state(self._node_id) or node
+        self._runtime = entry.runtime_data
+        self._state = self._runtime.get_state()
+        self._attr_available = self._read_availability()
+
+    def _read_availability(self) -> bool:
+        return self.entity_description.key == "online" or self._runtime.online
 
     @property
     def suggested_object_id(self) -> str | None:
@@ -148,8 +149,6 @@ class HostWatchBinarySensor(BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         """Return true when an update is available."""
-        if self.entity_description.key != "online" and _is_node_offline(self._state):
-            return None
         value = _value_at_path(self._state, self.entity_description.value_path)
         if value is None:
             return None
@@ -165,8 +164,10 @@ class HostWatchBinarySensor(BinarySensorEntity):
         @callback
         def handle_update() -> None:
             previous = self.is_on
-            self._state = get_runtime(self.hass).get_state(self._node_id)
-            if self.is_on != previous:
+            self._state = self._runtime.get_state()
+            available = self._read_availability()
+            if (self.is_on, available) != (previous, self._attr_available):
+                self._attr_available = available
                 self.async_write_ha_state()
 
         self.async_on_remove(
@@ -185,7 +186,3 @@ def _value_at_path(payload: dict[str, Any] | None, path: tuple[str, ...]) -> Any
             return None
         value = value[segment]
     return value
-
-
-def _is_node_offline(payload: dict[str, Any]) -> bool:
-    return payload.get("online") is False

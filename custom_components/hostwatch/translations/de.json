@@ -9,6 +9,22 @@
         "data": {
           "host": "Host oder IP-Adresse",
           "port": "Pairing-Port"
+        },
+        "data_description": {
+          "host": "Verwende die Adresse des Linux-Hosts, auf dem der Agent im Pairing-Modus läuft.",
+          "port": "Verwende den Standardport 48221, sofern der Agent keinen anderen Pairing-Port nutzt."
+        }
+      },
+      "reauth_confirm": {
+        "title": "HostWatch-Knoten erneut verbinden",
+        "description": "Starte `hostwatch-agent pair` auf demselben Knoten. Gib seine Adresse ein und bestätige die Anfrage auf dem Knoten. Seine Entitäten und ihre IDs bleiben erhalten.",
+        "data": {
+          "host": "Hostname oder IP-Adresse",
+          "port": "Kopplungsport"
+        },
+        "data_description": {
+          "host": "Verwende die aktuelle Adresse des bereits gekoppelten Knotens.",
+          "port": "Verwende den Standardwert, sofern du den Kopplungsport nicht geändert hast."
         }
       },
       "discovered": {
@@ -18,7 +34,13 @@
     },
     "error": {
       "cannot_connect": "Verbindung zum Knoten fehlgeschlagen.",
-      "unknown": "Warte auf lokale Bestätigung auf dem Knoten. Bestätige die Anfrage dort und versuche es erneut."
+      "approval_pending": "Warte auf lokale Bestätigung auf dem Knoten. Bestätige die Anfrage dort und versuche es erneut."
+    },
+    "abort": {
+      "already_configured": "Dieser Knoten ist bereits eingerichtet.",
+      "already_in_progress": "Für diesen Knoten läuft bereits ein Pairing.",
+      "unique_id_mismatch": "Das ist ein anderer HostWatch-Knoten. Starte die Kopplung auf dem Knoten, den du erneut verbinden willst.",
+      "cannot_connect": "Die Adresse des erkannten Knotens konnte nicht ermittelt werden."
     }
   },
   "entity": {
@@ -80,9 +102,6 @@
       },
       "fs_root_available_bytes": {
         "name": "Root-Dateisystem verfügbar"
-      },
-      "uptime_seconds": {
-        "name": "Laufzeit"
       },
       "boot_time": {
         "name": "Gestartet am"
@@ -175,6 +194,18 @@
     }
   },
   "exceptions": {
+    "invalid_pairing": {
+      "message": "Die gespeicherten HostWatch-Kopplungsdaten fehlen oder sind widersprüchlich. Verbinde diesen Knoten erneut, um die Kopplung wiederherzustellen."
+    },
+    "release_refresh_failed": {
+      "message": "Eine signierte HostWatch-Agent-Version konnte nicht von GitHub geladen werden. Versuche es später erneut."
+    },
+    "no_apt_targets": {
+      "message": "Es gibt keine HostWatch-Knoten, die eine APT-Updateprüfung annehmen können."
+    },
+    "update_not_available": {
+      "message": "Das angeforderte Update ist für diesen Knoten nicht verfügbar."
+    },
     "unknown_device_id": {
       "message": "Unbekannte Geräte-ID: {device_id}"
     },

@@ -6,15 +6,16 @@ import logging
 from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .device import hostwatch_device_info
 from .entity_ids import suggested_object_id
-from .runtime import get_runtime
+from .runtime import HostWatchConfigEntry
 from .storage import get_storage
+
+PARALLEL_UPDATES = 1
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,12 +40,10 @@ BUTTONS: tuple[HostWatchButtonDescription, ...] = BASE_BUTTONS
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HostWatchConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    node = get_storage(hass).get_node(entry.data["node_id"])
-    if node is None:
-        return
+    node = entry.runtime_data.get_state()
     async_add_entities(
         HostWatchButton(hass, entry, description, node)
         for description in BUTTONS
@@ -60,7 +59,7 @@ class HostWatchButton(ButtonEntity):
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: HostWatchConfigEntry,
         description: HostWatchButtonDescription,
         node: dict,
     ) -> None:
@@ -68,6 +67,7 @@ class HostWatchButton(ButtonEntity):
         self.entity_description = description
         self._node = node
         self._node_id = entry.data["node_id"]
+        self._runtime = entry.runtime_data
         self._attr_unique_id = f"{self._node_id}_{description.key}"
         self._attr_device_info = hostwatch_device_info(hass, node)
 
@@ -80,9 +80,6 @@ class HostWatchButton(ButtonEntity):
         if self.entity_description.action == "enable_maintenance":
             enabled_until = await get_storage(self.hass).async_enable_maintenance(self._node_id)
             if enabled_until is not None:
-                get_runtime(self.hass).update_node(
-                    self._node_id,
-                    {"maintenance": {"enabled_until": enabled_until}},
-                )
+                self._runtime.update({"maintenance": {"enabled_until": enabled_until}})
                 _LOGGER.info("Maintenance mode enabled for node %s until %s", self._node_id, enabled_until)
             return
