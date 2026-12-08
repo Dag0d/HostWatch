@@ -1,6 +1,7 @@
 {
   "domain": "hostwatch",
   "name": "HostWatch",
+  "categories": ["computers_network.monitoring"],
   "codeowners": [
     "@Dag0d"
   ],
