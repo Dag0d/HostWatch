@@ -146,6 +146,11 @@ The integration creates entities only for data that the node actually provides. 
 - a button to enable maintenance mode
 - an update entity for the signed HostWatch agent release channel
 
+The APT count and summaries use packages selected for upgrade, not all available
+versions. Agents reporting the APT plan expose three attributes on the existing
+count sensor: `upgradable`, `not_upgraded`, and their sum `total_available`.
+Older agents retain their original count without these attributes.
+
 Entity IDs follow the pattern `hostwatch_<node_name>_<entity>`.
 
 ## Signed Agent Updates

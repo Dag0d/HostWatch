@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.5
+
+- Expose upgradable, not_upgraded and total_available on the existing APT package count sensor when the node provides a package breakdown.
+- Refresh the attributes even when only the deferred count changes. Older agents continue to work without showing stale attributes.
+
 ## 2026.12.4
 
 The maintenance panel no longer appears in the Home Assistant sidebar. Administrators can still open it from the configuration link on each node's device page, including in the Companion app. No agent update is required.

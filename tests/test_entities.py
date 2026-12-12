@@ -15,6 +15,29 @@ from custom_components.hostwatch.const import DOMAIN
 from custom_components.hostwatch.storage import get_storage
 
 
+async def test_apt_counts(hass, add_node):
+    entry = await add_node("test")
+    node = entry.data
+    for ready, pending in [(17, 10), (17, 9), (0, 9), (0, None)]:
+        apt = {"upgradable_count": ready}
+        if pending is not None:
+            apt["not_upgraded_count"] = pending
+        payload = {"node_secret": node["node_secret"], "metrics": {"updates": {"apt": apt}}}
+        assert (await post(hass, node, "metrics_webhook_id", payload)).status == 200
+        await hass.async_block_till_done()
+        registry = er.async_get(hass)
+        sensor = hass.states.get(registry.async_get_entity_id("sensor", DOMAIN, "test_apt_upgradable_count"))
+        assert sensor.state == str(ready)
+        binary = registry.async_get_entity_id("binary_sensor", DOMAIN, "test_apt_updates_available")
+        assert hass.states.get(binary).state == (STATE_ON if ready else STATE_OFF)
+        if pending is None:
+            assert "total_available" not in sensor.attributes
+        else:
+            assert sensor.attributes["upgradable"] == ready
+            assert sensor.attributes["not_upgraded"] == pending
+            assert sensor.attributes["total_available"] == ready + pending
+
+
 async def test_offline_transition_logs_and_restores_unchanged_values(hass, add_node, caplog):
     entry = await add_node(
         "test",

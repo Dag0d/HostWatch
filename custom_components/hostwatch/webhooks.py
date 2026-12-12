@@ -61,6 +61,12 @@ async def _handle_metrics(
         "platform": payload.get("platform", {}),
         "agent_version": payload.get("agent_version"),
     }
+    # Do not deep-merge an old deferred count into a legacy agent's new total.
+    metrics = patch["metrics"]
+    updates = metrics.get("updates") if isinstance(metrics, dict) else None
+    apt = updates.get("apt") if isinstance(updates, dict) else None
+    if isinstance(apt, dict) and "upgradable_count" in apt:
+        apt.setdefault("not_upgraded_count", None)
     if runtime.secure and isinstance(patch["agent_version"], str):
         await _finish_migration(hass, runtime.node_id, patch["agent_version"])
     runtime.update(patch)

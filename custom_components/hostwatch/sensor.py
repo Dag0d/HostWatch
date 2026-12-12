@@ -323,6 +323,15 @@ class HostWatchSensor(SensorEntity):
         self._state = self._runtime.get_state()
         self._attr_available = self._runtime.online
         self._attr_native_value = self._read_native_value()
+        self._attr_extra_state_attributes = self._apt_attributes(self._attr_native_value)
+
+    def _apt_attributes(self, value: Any) -> dict[str, int] | None:
+        if self.entity_description.key != "apt_upgradable_count":
+            return None
+        pending = _value_at_path(self._state, ("metrics", "updates", "apt", "not_upgraded_count"))
+        if type(value) is not int or type(pending) is not int or min(value, pending) < 0:
+            return None
+        return {"upgradable": value, "not_upgraded": pending, "total_available": value + pending}
 
     @property
     def suggested_object_id(self) -> str | None:
@@ -367,7 +376,13 @@ class HostWatchSensor(SensorEntity):
             self._state = self._runtime.get_state()
             value = self._read_native_value()
             available = self._runtime.online
-            if (value, available) != (self._attr_native_value, self._attr_available):
+            attributes = self._apt_attributes(value)
+            if (
+                value != self._attr_native_value
+                or available != self._attr_available
+                or attributes != self._attr_extra_state_attributes
+            ):
+                self._attr_extra_state_attributes = attributes
                 self._attr_native_value = value
                 self._attr_available = available
                 self.async_write_ha_state()
