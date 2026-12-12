@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.4
+
+The maintenance panel no longer appears in the Home Assistant sidebar. Administrators can still open it from the configuration link on each node's device page, including in the Companion app. No agent update is required.
+
 ## 2026.12.3
 
 - Pair using a terminal-only one-time code and a pinned TLS certificate.

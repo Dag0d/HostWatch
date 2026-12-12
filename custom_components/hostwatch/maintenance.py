@@ -129,8 +129,6 @@ async def async_setup_maintenance(hass: HomeAssistant) -> None:
         hass,
         frontend_url_path=MAINTENANCE_PANEL_PATH,
         webcomponent_name="hostwatch-maintenance-panel",
-        sidebar_title="HostWatch",
-        sidebar_icon="mdi:lan-connect",
         module_url=PANEL_MODULE_URL,
         require_admin=True,
     )

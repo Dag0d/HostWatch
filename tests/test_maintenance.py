@@ -30,6 +30,8 @@ async def test_custom_panel_registers_without_yaml(hass, add_node, hass_client_n
     await add_node()
     panel = hass.data[DATA_PANELS][MAINTENANCE_PANEL_PATH]
     assert panel.require_admin
+    assert panel.sidebar_title is None
+    assert panel.sidebar_icon is None
     assert panel.config["_panel_custom"]["embed_iframe"] is False
     assert panel.config["_panel_custom"]["module_url"] == PANEL_MODULE_URL
     routes = {

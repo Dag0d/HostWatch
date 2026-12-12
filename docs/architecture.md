@@ -110,8 +110,8 @@ Critical actions are available only during time-limited maintenance mode. Mainte
 
 ### Maintenance Panel
 
-HostWatch registers its bundled custom panel automatically. The device link and
-sidebar open it inside Home Assistant. The panel uses the frontend's existing
+HostWatch registers its bundled custom panel without a sidebar entry. The device
+link opens it inside Home Assistant. The panel uses the frontend's existing
 authenticated WebSocket connection for state, commands, output, and change
 notifications. It never reads stored tokens or puts credentials in URLs.
 The WebSocket handlers enforce administrator access, and each command or output

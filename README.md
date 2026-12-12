@@ -83,10 +83,10 @@ Use HTTPS where possible: v2 protects payloads, not HTTP paths or metadata.
 
 ## Maintenance Panel
 
-The integration automatically adds **HostWatch** to the Home Assistant sidebar
-for administrators. No YAML, frontend resource, or separate installation is
-required. Open it from the sidebar or use the configuration link on a node's
-device page. Both open inside Home Assistant, including in the Companion app.
+The integration registers the admin-only maintenance panel automatically
+without adding a sidebar entry. No YAML, frontend resource, or separate
+installation is required. Use the configuration link on a node's device page
+to open the panel inside Home Assistant, including in the Companion app.
 Enable maintenance mode on the node before running commands or viewing their
 terminal output. The panel uses the current Home Assistant connection.
 
