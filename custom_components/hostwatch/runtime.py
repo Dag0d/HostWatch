@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from time import monotonic
 from copy import deepcopy
 from typing import Any
 
@@ -10,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import DOMAIN, SIGNAL_NODE_UPDATED
+from .const import DOMAIN, MAX_COMMAND_RUNS_PER_NODE, SIGNAL_NODE_UPDATED
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,7 +23,9 @@ class HostWatchRuntime:
         self.hass = hass
         self.node_id = node["node_id"]
         self._state = deepcopy(node)
-        self._command_outputs: dict[str, str] = {}
+        self.secure = bool(node.get("secure_transport"))
+        self.challenges: dict[str, tuple[str, float]] = {}
+        self._command_outputs: dict[str, tuple[float, str]] = {}
 
     def get_state(self) -> dict[str, Any]:
         """Return the latest known state for a node."""
@@ -48,15 +51,25 @@ class HostWatchRuntime:
 
     def append_command_output(self, run_id: str, output: str) -> None:
         """Keep command output only in memory for currently open maintenance pages."""
-        self._command_outputs[run_id] = self._command_outputs.get(run_id, "") + output
+        self.set_command_output(run_id, (self.get_command_output(run_id) or "") + output)
 
     def set_command_output(self, run_id: str, output: str) -> None:
         """Replace transient command output with a node-provided snapshot."""
-        self._command_outputs[run_id] = output
+        self._command_outputs.pop(run_id, None)
+        if len(self._command_outputs) >= MAX_COMMAND_RUNS_PER_NODE:
+            del self._command_outputs[next(iter(self._command_outputs))]
+        self._command_outputs[run_id] = (monotonic() + 600, output[-131072:])
+
+    def prune_outputs(self, runs: dict) -> None:
+        """Drop expired and unreferenced output."""
+        for key, (deadline, _) in list(self._command_outputs.items()):
+            if key not in runs or deadline <= monotonic():
+                del self._command_outputs[key]
 
     def get_command_output(self, run_id: str) -> str | None:
         """Return transient command output if available."""
-        return self._command_outputs.get(run_id)
+        entry = self._command_outputs.get(run_id)
+        return entry[1] if entry and entry[0] > monotonic() else None
 
 
 def _deep_merge(target: dict[str, Any], patch: dict[str, Any]) -> None:

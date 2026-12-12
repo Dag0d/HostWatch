@@ -8,7 +8,8 @@
         "description": "Gib die IP-Adresse oder den Hostnamen eines Knotens ein, der sich aktuell im Pairing-Modus befindet.",
         "data": {
           "host": "Host oder IP-Adresse",
-          "port": "Pairing-Port"
+          "port": "Pairing-Port",
+          "pairing_code": "Einmalcode aus dem Agent-Terminal"
         },
         "data_description": {
           "host": "Verwende die Adresse des Linux-Hosts, auf dem der Agent im Pairing-Modus läuft.",
@@ -20,7 +21,8 @@
         "description": "Starte `hostwatch-agent pair` auf demselben Knoten. Gib seine Adresse ein und bestätige die Anfrage auf dem Knoten. Seine Entitäten und ihre IDs bleiben erhalten.",
         "data": {
           "host": "Hostname oder IP-Adresse",
-          "port": "Kopplungsport"
+          "port": "Kopplungsport",
+          "pairing_code": "Einmalcode aus dem Agent-Terminal"
         },
         "data_description": {
           "host": "Verwende die aktuelle Adresse des bereits gekoppelten Knotens.",
@@ -29,7 +31,10 @@
       },
       "discovered": {
         "title": "HostWatch-Knoten gefunden",
-        "description": "HostWatch hat einen Knoten unter {host}:{port} gefunden. Der Knoten zeigt aktuell den Pairing-Code {pairing_code} an. Fahre hier fort und bestätige die Anfrage dann innerhalb von 2 Minuten lokal auf dem Knoten."
+        "description": "HostWatch hat einen Knoten unter {host}:{port} gefunden. Gib den vollständigen Code ein und bestätige die Anfrage auf dem Knoten.",
+        "data": {
+          "pairing_code": "Einmalcode aus dem Agent-Terminal"
+        }
       }
     },
     "error": {

@@ -21,6 +21,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import (
     DOMAIN,
@@ -122,7 +123,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                     translation_domain=DOMAIN, translation_key="release_refresh_failed"
                 )
 
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             SERVICE_REFRESH_AGENT_UPDATES,
             handle_refresh_agent_updates,
@@ -138,7 +140,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                     or node.get("metrics", {}).get("updates", {}).get("apt", {}).get("supported") is False
                 ):
                     continue
-                run = await storage.async_create_command_run(node["node_id"], "prepare_apt_update")
+                run = await storage.async_create_command_run(node["node_id"], "prepare_apt_update", maintenance=False)
                 if run is None:
                     continue
                 async_notify_command_run_updated(hass, node["node_id"])
@@ -160,7 +162,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             }
             return response if call.return_response else None
 
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             SERVICE_PREPARE_APT_UPDATES,
             handle_prepare_apt_updates,
@@ -182,9 +185,13 @@ def _device_ids_from_call(call: ServiceCall) -> list[str] | None:
 async def _async_mark_stale_nodes(hass: HomeAssistant, now: datetime) -> None:
     """Mark nodes offline if no data has arrived within the expected window."""
     storage = get_storage(hass)
+    for expired_node in await storage.async_expire_commands():
+        async_notify_command_run_updated(hass, expired_node)
     cutoff = now.astimezone(UTC) - timedelta(seconds=NODE_OFFLINE_AFTER_SECONDS)
     for snapshot in storage.iter_nodes():
         node_id = snapshot["node_id"]
+        if runtime := get_node_runtime(hass, node_id):
+            runtime.prune_outputs(snapshot.get("command_runs", {}))
         # A heartbeat may have arrived while saving an earlier node.
         node = storage.get_node(node_id)
         if node is None or node.get("online") is not True:

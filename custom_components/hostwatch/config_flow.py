@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import ssl
+import secrets
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -92,7 +92,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             result = await self._async_submit_pairing(user_input, errors)
             if result is not None:
                 return result
-            suggested = user_input
+            suggested = {key: user_input[key] for key in (CONF_HOST, CONF_PORT)}
         else:
             storage = await async_ensure_storage(self.hass)
             suggested = storage.get_node(entry.data[CONF_NODE_ID]) or {}
@@ -171,26 +171,26 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm a discovered node."""
         errors: dict[str, str] = {}
-        if user_input is None and "pairing_code" not in self._pairing_info:
+        if user_input is None:
             self._pairing_info.update(
                 await self._async_fetch_pairing_preview(
                     self._pairing_info[CONF_HOST], self._pairing_info[CONF_PORT]
                 )
             )
         if user_input is not None:
-            result = await self._async_submit_pairing(self._pairing_info, errors)
+            result = await self._async_submit_pairing(self._pairing_info | user_input, errors)
             if result is not None:
                 return result
 
         placeholders = {
             "host": self._pairing_info.get(CONF_HOST, "unknown"),
             "port": str(self._pairing_info.get(CONF_PORT, DEFAULT_PORT)),
-            "pairing_code": self._pairing_info.get("pairing_code", "unknown"),
+
         }
         return self.async_show_form(
             step_id="discovered",
             description_placeholders=placeholders,
-            data_schema=vol.Schema({}),
+            data_schema=vol.Schema({vol.Required("pairing_code"): str}),
             errors=errors,
         )
 
@@ -214,7 +214,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, target: dict[str, Any], errors: dict[str, str]
     ) -> ConfigFlowResult | None:
         try:
-            result = await self._async_pair(target[CONF_HOST], target[CONF_PORT])
+            result = await self._async_pair(target[CONF_HOST], target[CONF_PORT], target["pairing_code"].strip())
         except PairingApprovalPending:
             errors["base"] = "approval_pending"
         except PairingError as err:
@@ -224,12 +224,16 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self._async_save_pairing(result)
         return None
 
-    async def _async_pair(self, host: str, port: int) -> dict[str, Any]:
+    async def _async_pair(self, host: str, port: int, code: str) -> dict[str, Any]:
         """Execute the shared pairing flow for discovery and manual setup."""
         session = aiohttp_client.async_get_clientsession(self.hass)
-        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ssl_context.check_hostname = False
-        ssl_context.verify_mode = ssl.CERT_NONE
+        try:
+            fingerprint, token = code.split(".")
+            if len(token) != 32 or len(fingerprint) != 64:
+                raise ValueError
+            ssl_context = aiohttp.Fingerprint(bytes.fromhex(fingerprint))
+        except ValueError as exc:
+            raise PairingError("Invalid pairing code") from exc
 
         base_url = f"https://{host}:{port}"
         ha_name = self.hass.config.location_name
@@ -241,7 +245,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         try:
             async with asyncio.timeout(10):
                 info_response = await session.get(
-                    f"{base_url}{PAIRING_ROUTE_INFO}", ssl=ssl_context
+                    f"{base_url}{PAIRING_ROUTE_INFO}", ssl=ssl_context, allow_redirects=False
                 )
                 info_response.raise_for_status()
                 pairing_info = await info_response.json()
@@ -284,12 +288,14 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_HA_NAME: ha_name,
                 CONF_HA_URL: ha_url,
                 CONF_HA_INSTANCE_ID: DOMAIN,
+                "pairing_code": code,
             }
 
             async with asyncio.timeout(10):
                 request_response = await session.post(
                     f"{base_url}{PAIRING_ROUTE_REQUEST}",
                     json=request_payload,
+                    allow_redirects=False,
                     ssl=ssl_context,
                 )
                 request_response.raise_for_status()
@@ -297,7 +303,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             complete_payload = {
                 CONF_NODE_ID: existing_entry.data[CONF_NODE_ID] if existing_entry else str(uuid.uuid4()),
-                CONF_NODE_SECRET: uuid.uuid4().hex + uuid.uuid4().hex,
+                CONF_NODE_SECRET: secrets.token_hex(32),
                 CONF_HA_NAME: ha_name,
                 CONF_HA_URL: ha_url,
                 CONF_HEARTBEAT_WEBHOOK_URL: f"{ha_url}{webhook.async_generate_path(heartbeat_webhook_id)}",
@@ -341,7 +347,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         session: aiohttp.ClientSession,
         base_url: str,
         payload: dict[str, Any],
-        ssl_context: ssl.SSLContext,
+        ssl_context: aiohttp.Fingerprint,
     ) -> dict[str, Any]:
         """Wait briefly for local approval, then complete pairing."""
         for _attempt in range(PAIRING_APPROVAL_WAIT_SECONDS):
@@ -349,6 +355,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 complete_response = await session.post(
                     f"{base_url}{PAIRING_ROUTE_COMPLETE}",
                     json=payload,
+                    allow_redirects=False,
                     ssl=ssl_context,
                 )
                 complete_response.raise_for_status()
@@ -363,13 +370,11 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _async_fetch_pairing_preview(self, host: str, port: int) -> dict[str, Any]:
         """Fetch minimal pairing preview data for the discovery dialog."""
         session = aiohttp_client.async_get_clientsession(self.hass)
-        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ssl_context.check_hostname = False
-        ssl_context.verify_mode = ssl.CERT_NONE
+        # Discovery preview is untrusted; never send credentials on this connection.
         base_url = f"https://{host}:{port}"
         try:
             async with asyncio.timeout(10):
-                response = await session.get(f"{base_url}{PAIRING_ROUTE_INFO}", ssl=ssl_context)
+                response = await session.get(f"{base_url}{PAIRING_ROUTE_INFO}", ssl=False, allow_redirects=False)
                 response.raise_for_status()
                 payload = await response.json()
         except (TimeoutError, aiohttp.ClientError, ValueError):
@@ -380,7 +385,7 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(node_uid)
             self._abort_if_unique_id_configured()
         return {
-            "pairing_code": payload.get("pairing_code", "unknown"),
+
             "node_uid": node_uid,
             CONF_HA_URL_MODE: payload.get(CONF_HA_URL_MODE, "local"),
         }
@@ -407,6 +412,9 @@ class HostWatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "metrics": {},
                 **existing,
                 **data,
+                "secure_transport": True,
+                "pending_commands": [],
+                "maintenance": {},
                 "host": result[CONF_HOST],
                 "port": result[CONF_PORT],
                 "capabilities": result["capabilities"],
@@ -426,6 +434,7 @@ def _pairing_schema() -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_HOST): str,
+            vol.Required("pairing_code"): str,
             vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(
                 int, vol.Range(min=1, max=65535)
             ),

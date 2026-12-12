@@ -21,7 +21,7 @@ The agent runs as a local process or as a systemd service on the target host. It
 - actively polls for pending commands
 - stores only the last two command outputs per command type locally on the node
 
-The agent uses only the Python standard library plus local system programs such as `python3`, `openssl`, `systemctl`, `apt-get`, and on Raspberry Pi, `rpi-eeprom-update`.
+The agent uses Python 3, cryptography (AES-GCM), and local system utilities.
 
 ### Home Assistant Integration
 
@@ -55,7 +55,7 @@ Avahi or mDNS can be added optionally, but it is not required. SSDP is the prima
 4. Home Assistant calls `/api/hostwatch/pairing/info` and reads the node's basic information.
 5. The agent can also report a preferred Home Assistant URL mode: `local` or `external`.
 6. Home Assistant sends a concrete pairing request to `/api/hostwatch/pairing/request`, including the Home Assistant name and URL.
-7. The node displays the pairing code, Home Assistant name, requested URL, and source IP locally.
+7. The node displays the Home Assistant name, requested URL, and source IP locally.
 8. The user confirms pairing locally on the node.
 9. Home Assistant creates `node_id`, `node_secret`, and the four webhook URLs and sends them to `/api/hostwatch/pairing/complete`.
 10. The node stores the configuration in `agent.json`, exits pairing mode, and closes the temporary pairing port.
@@ -84,7 +84,17 @@ Unloading an entry detaches its webhooks without deleting the saved pairing.
 Runtime communication uses:
 
 - `node_id` for identification
-- `node_secret` for authentication
+- a per-node secret to derive independent request and response keys per endpoint
+- AES-256-GCM with fresh random nonces and a single-use server challenge
+- an authenticated receipt after recording the command ID on disk
+
+The pairing code contains a SHA-256 TLS certificate fingerprint and a random
+128-bit token. HA pins the certificate before sending the token. Discovery
+previews are untrusted. Existing nodes may still use the old protocol until
+their first authenticated v2 request. No downgrade is accepted afterwards.
+HTTP still exposes endpoint paths and traffic metadata; prefer HTTPS.
+A receipt indicates acceptance, not completion. A crash after recording a
+receipt but before execution may require manual verification and a new command.
 
 There is no arbitrary remote shell, no arbitrary command submission, and no generic file manipulation.
 
@@ -171,10 +181,10 @@ This model is intended for trusted private networks, not for hostile internet ex
 
 ### Agent
 
-- no third-party Python dependencies
+- requires Python cryptography with AES-GCM support
 - compatible with systemd service operation
-- preferably runs with root privileges as a service so maintenance actions like `apt-get`, `systemctl`, and `rpi-eeprom-update` work reliably
-- falls back to `sudo -n` for privileged commands when not running as root and when `sudo` is available
+- runs monitoring, VPN decisions, HA transport and command history under the dedicated hostwatch account
+- uses a private Unix socket for fixed privileged operations; a separate systemd instance reads the root-owned configuration for each request
 
 ### Home Assistant
 

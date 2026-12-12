@@ -30,7 +30,8 @@ BASE_URL = f"https://{HOST}:{DEFAULT_PORT}/api/hostwatch/pairing"
 NODE_UID = "f1b650cc-73f3-4753-97a3-4f08daf2d94b"
 NODE_NAME = "Test Node"
 HA_URL = "http://192.0.2.20:8123"
-PAIRING_INFO = {"node_uid": NODE_UID, "node_name": NODE_NAME, "pairing_code": "123456"}
+CODE = "a" * 64 + "." + "b" * 32
+PAIRING_INFO = {"node_uid": NODE_UID, "node_name": NODE_NAME, "protocol": 2}
 
 
 def mock_pairing(mock, *, info=PAIRING_INFO):
@@ -59,6 +60,13 @@ def zeroconf(port):
     )
 
 
+async def test_invalid_pairing_code(hass):
+    result = await hass.config_entries.flow.async_configure(
+        await start_manual(hass), {"host": HOST, "port": DEFAULT_PORT, "pairing_code": "a.b"}
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
 async def start_manual(hass):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     assert result["type"] is FlowResultType.FORM
@@ -68,7 +76,7 @@ async def start_manual(hass):
 
 async def submit_manual(hass, flow_id):
     return await hass.config_entries.flow.async_configure(
-        flow_id, {"host": HOST, "port": DEFAULT_PORT}
+        flow_id, {"pairing_code": CODE, "host": HOST, "port": DEFAULT_PORT}
     )
 
 
@@ -142,8 +150,8 @@ async def test_discovered_pairing(hass, aioclient_mock, source, discovery):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": source}, data=discovery)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "discovered"
-    assert result["description_placeholders"]["pairing_code"] == "123456"
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert "pairing_code" not in result["description_placeholders"]
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"pairing_code": CODE})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id == NODE_UID
 
@@ -174,11 +182,11 @@ async def test_discovered_pairing_recovers(hass, aioclient_mock, failure):
     )
     if failure != "missing_preview_uid":
         with patch("custom_components.hostwatch.config_flow.PAIRING_APPROVAL_WAIT_SECONDS", 1):
-            result = await hass.config_entries.flow.async_configure(form["flow_id"], {})
+            result = await hass.config_entries.flow.async_configure(form["flow_id"], {"pairing_code": CODE})
         assert result["errors"] == {"base": "approval_pending" if failure == "pending" else "cannot_connect"}
     reset_requests(aioclient_mock)
     mock_pairing(aioclient_mock)
-    result = await hass.config_entries.flow.async_configure(form["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(form["flow_id"], {"pairing_code": CODE})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id == NODE_UID
 

@@ -106,7 +106,7 @@ async def test_polled_or_stale_apt_run_does_not_block_install(hass, add_node):
     await add_node("test", online=True)
     storage = get_storage(hass)
     entity_id = er.async_get(hass).async_get_entity_id("update", DOMAIN, "test_apt_packages")
-    run = await storage.async_create_command_run("test", "apt_upgrade")
+    run = await storage.async_create_command_run("test", "apt_upgrade", maintenance=False)
     await storage.async_pop_next_command("test")
     async_notify_command_run_updated(hass, "test")
     await hass.async_block_till_done()

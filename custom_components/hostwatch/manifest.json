@@ -27,7 +27,7 @@
       "st": "urn:hostwatch:device:HostWatchNode:1"
     }
   ],
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "zeroconf": [
     "_hostwatch._tcp.local."
   ]

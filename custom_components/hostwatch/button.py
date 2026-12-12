@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .device import hostwatch_device_info
@@ -77,6 +78,11 @@ class HostWatchButton(ButtonEntity):
         return suggested_object_id(self._node, self.entity_description.key)
 
     async def async_press(self) -> None:
+        context = self._context
+        if context and context.user_id:
+            user = await self.hass.auth.async_get_user(context.user_id)
+            if not user or not user.is_admin:
+                raise Unauthorized(context=context)
         if self.entity_description.action == "enable_maintenance":
             enabled_until = await get_storage(self.hass).async_enable_maintenance(self._node_id)
             if enabled_until is not None:

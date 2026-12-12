@@ -67,6 +67,20 @@ selected in the agent configuration.
 The Operating State binary sensor turns off when contact is lost. Measurements
 and update entities become unavailable instead of displaying stale values.
 
+## Secure transport upgrade
+
+Install HostWatch integration 2026.12.3 or later first. Select Install on the
+agent update entity. Standard root-managed systemd installations use the signed
+2026.12.3 bridge to reach 2026.12.4. The bridge checks system Python (3.10+)
+and installs python3-cryptography through existing APT sources only if needed.
+No new pairing is required. Custom paths and nonstandard service accounts
+require a manual installer update. Check the hostwatch-v2-migration journal if
+the old agent remains installed. For a later selected release, HA queues that
+exact version once secure metrics arrive within one hour of the request.
+For fresh pairing or reconfiguration, enter the entire one-time code shown
+in the agent terminal. Re-pair to rotate any previously exposed credentials.
+Use HTTPS where possible: v2 protects payloads, not HTTP paths or metadata.
+
 ## Maintenance Panel
 
 The integration automatically adds **HostWatch** to the Home Assistant sidebar
@@ -75,6 +89,14 @@ required. Open it from the sidebar or use the configuration link on a node's
 device page. Both open inside Home Assistant, including in the Companion app.
 Enable maintenance mode on the node before running commands or viewing their
 terminal output. The panel uses the current Home Assistant connection.
+
+User-initiated maintenance activation, agent refresh and APT preparation require
+administrator rights. Trusted system automations remain supported. Pending
+commands expire after five minutes, or sooner if the original maintenance window
+ends. Native updates have their own five-minute dispatch deadline. These limits
+do not interrupt a running installation. Old pending commands without deadlines
+are discarded. Terminal output is cached in memory only, for up to ten minutes
+after the last chunk (131,072 characters per run, at most ten runs per node).
 
 ## Actions
 

@@ -25,6 +25,7 @@ from .const import (
 from .device import hostwatch_device_info
 from .entity_ids import suggested_object_id
 from .maintenance import async_notify_command_run_updated
+from .const import BRIDGE_VERSION, FIRST_SECURE_AGENT
 from .release import compare_versions, get_release_manager
 from .runtime import HostWatchConfigEntry
 from .storage import get_storage
@@ -120,7 +121,13 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
         self._queueing_install = True
         self.async_write_ha_state()
         try:
-            await _async_queue_install(self.hass, self._node_id, "agent_update", version=target_version)
+            if (self._attr_installed_version
+                    and compare_versions(self._attr_installed_version, BRIDGE_VERSION) < 0
+                    and compare_versions(target_version, FIRST_SECURE_AGENT) >= 0):
+                await _async_queue_install(self.hass, self._node_id, "agent_update",
+                                           version=BRIDGE_VERSION, migration_target=target_version)
+            else:
+                await _async_queue_install(self.hass, self._node_id, "agent_update", version=target_version)
         finally:
             self._queueing_install = False
             self.async_write_ha_state()
@@ -296,7 +303,9 @@ class HostWatchAptUpdateEntity(UpdateEntity):
 async def _async_queue_install(
     hass: HomeAssistant, node_id: str, command_type: str, **params: Any
 ) -> None:
-    if await get_storage(hass).async_create_command_run(node_id, command_type, params=params) is None:
+    if await get_storage(hass).async_create_command_run(
+        node_id, command_type, params=params, maintenance=False
+    ) is None:
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="no_matching_hostwatch_nodes"
         )

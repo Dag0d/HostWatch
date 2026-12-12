@@ -8,7 +8,8 @@
         "description": "Enter the IP address or hostname of a node that is currently in pairing mode.",
         "data": {
           "host": "Host or IP address",
-          "port": "Pairing port"
+          "port": "Pairing port",
+          "pairing_code": "One-time code from the agent terminal"
         },
         "data_description": {
           "host": "Use the address of the Linux host running the agent in pairing mode.",
@@ -20,7 +21,8 @@
         "description": "Start `hostwatch-agent pair` on the same node. Enter its address and approve the request on the node. Its entities and their IDs will be kept.",
         "data": {
           "host": "Host or IP address",
-          "port": "Pairing port"
+          "port": "Pairing port",
+          "pairing_code": "One-time code from the agent terminal"
         },
         "data_description": {
           "host": "Use the current address of the already paired node.",
@@ -29,7 +31,10 @@
       },
       "discovered": {
         "title": "HostWatch node found",
-        "description": "HostWatch found a node at {host}:{port}. The node currently shows pairing code {pairing_code}. Continue here, then confirm the request locally on the node within 2 minutes."
+        "description": "HostWatch found a node at {host}:{port}. Enter the full code and approve the request on the node.",
+        "data": {
+          "pairing_code": "One-time code from the agent terminal"
+        }
       }
     },
     "error": {

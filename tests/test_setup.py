@@ -97,7 +97,7 @@ async def test_offline_startup_webhooks_and_reload(hass):
     assert hass.states.get(cpu).state == "23"
     assert registry.async_get_entity_id("sensor", DOMAIN, "test_boot_time") is not None
 
-    run = await storage.async_create_command_run("test", "apt_upgrade")
+    run = await storage.async_create_command_run("test", "apt_upgrade", maintenance=False)
     response = await post(hass, node, "command_poll_webhook_id", payload)
     assert json.loads(response.body)["command"]["run_id"] == run["id"]
     response = await post(hass, node, "command_result_webhook_id", payload | {

@@ -98,7 +98,7 @@ async def test_offline_transition_logs_and_restores_unchanged_values(hass, add_n
 async def test_command_output_chunk_and_snapshot(hass, add_node):
     entry = await add_node(platform={"cpuModel": "Test CPU", "cpuCores": 4})
     storage = get_storage(hass)
-    run = await storage.async_create_command_run("test", "apt_upgrade")
+    run = await storage.async_create_command_run("test", "apt_upgrade", maintenance=False)
     payload = {"node_secret": entry.data["node_secret"], "run_id": run["id"]}
     for event, body in (
         ("started", {"message": "started\n"}),
