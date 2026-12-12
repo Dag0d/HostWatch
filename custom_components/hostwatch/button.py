@@ -69,7 +69,7 @@ class HostWatchButton(ButtonEntity):
         self._node_id = entry.data["node_id"]
         self._runtime = entry.runtime_data
         self._attr_unique_id = f"{self._node_id}_{description.key}"
-        self._attr_device_info = hostwatch_device_info(hass, node)
+        self._attr_device_info = hostwatch_device_info(node)
 
     @property
     def suggested_object_id(self) -> str | None:

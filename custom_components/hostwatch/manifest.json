@@ -8,8 +8,10 @@
   "config_flow": true,
   "dependencies": [
     "http",
+    "panel_custom",
     "ssdp",
-    "webhook"
+    "webhook",
+    "websocket_api"
   ],
   "documentation": "https://github.com/Dag0d/HostWatch",
   "integration_type": "hub",
@@ -25,7 +27,7 @@
       "st": "urn:hostwatch:device:HostWatchNode:1"
     }
   ],
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "zeroconf": [
     "_hostwatch._tcp.local."
   ]

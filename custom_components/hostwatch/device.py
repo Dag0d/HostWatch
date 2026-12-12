@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 
-from .const import DOMAIN
+from .const import DOMAIN, MAINTENANCE_PANEL_PATH
 
 
-def hostwatch_device_info(hass: HomeAssistant, node: dict[str, Any]) -> DeviceInfo:
+def hostwatch_device_info(node: dict[str, Any]) -> DeviceInfo:
     """Build shared HostWatch device metadata."""
     node_id = node["node_id"]
     platform = node.get("platform", {})
@@ -34,13 +33,5 @@ def hostwatch_device_info(hass: HomeAssistant, node: dict[str, Any]) -> DeviceIn
         model=model,
         sw_version=platform.get("osRelease"),
         hw_version=hw_version,
-        configuration_url=_maintenance_url(hass, node_id),
+        configuration_url=f"homeassistant://{MAINTENANCE_PANEL_PATH}/{quote(node_id, safe='')}",
     )
-
-
-def _maintenance_url(hass: HomeAssistant, node_id: str) -> str | None:
-    path = f"/hostwatch/maintenance/{node_id}"
-    try:
-        return f"{get_url(hass, allow_internal=True, allow_external=True, prefer_external=True)}{path}"
-    except NoURLAvailableError:
-        return None

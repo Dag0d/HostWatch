@@ -318,7 +318,7 @@ class HostWatchSensor(SensorEntity):
         self._node_id = entry.data["node_id"]
         self._node_name = node["node_name"]
         self._attr_unique_id = f"{self._node_id}_{description.key}"
-        self._attr_device_info = hostwatch_device_info(hass, node)
+        self._attr_device_info = hostwatch_device_info(node)
         self._runtime = entry.runtime_data
         self._state = self._runtime.get_state()
         self._attr_available = self._runtime.online
@@ -403,7 +403,7 @@ class HostWatchInterfaceIpSensor(SensorEntity):
         self._attr_name = f"{interface} IP Address"
         self._attr_unique_id = f"{self._node_id}_{key}"
         self._key = key
-        self._attr_device_info = hostwatch_device_info(hass, node)
+        self._attr_device_info = hostwatch_device_info(node)
         self._runtime = entry.runtime_data
         self._state = self._runtime.get_state()
         self._attr_available = self._runtime.online

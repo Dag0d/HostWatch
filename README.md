@@ -67,6 +67,15 @@ selected in the agent configuration.
 The Operating State binary sensor turns off when contact is lost. Measurements
 and update entities become unavailable instead of displaying stale values.
 
+## Maintenance Panel
+
+The integration automatically adds **HostWatch** to the Home Assistant sidebar
+for administrators. No YAML, frontend resource, or separate installation is
+required. Open it from the sidebar or use the configuration link on a node's
+device page. Both open inside Home Assistant, including in the Companion app.
+Enable maintenance mode on the node before running commands or viewing their
+terminal output. The panel uses the current Home Assistant connection.
+
 ## Actions
 
 The actions are available from **Developer tools → Actions** and in automations.

@@ -33,7 +33,7 @@ The custom integration manages:
 - webhooks for heartbeat, metrics, command polling, and command results
 - sensors, binary sensors, and the maintenance mode button
 - update entities for signed agent releases
-- the proxied maintenance panel inside Home Assistant
+- the native maintenance panel inside Home Assistant
 - on-demand APT and Raspberry Pi bootloader summaries
 
 ## Discovery and Pairing
@@ -96,15 +96,18 @@ Critical actions are available only during time-limited maintenance mode. Mainte
 
 - is enabled per node in Home Assistant
 - automatically expires after 30 minutes
-- is required for the maintenance panel and output access
+- is required for maintenance commands and terminal output access
 
 ### Maintenance Panel
 
-The maintenance panel is hosted by Home Assistant and served through the existing Home Assistant web server. It uses:
-
-- normal HTTP endpoints for state, command start, and output requests
-- a Home Assistant proxied WebSocket for live updates
-- admin authentication through the current Home Assistant session
+HostWatch registers its bundled custom panel automatically. The device link and
+sidebar open it inside Home Assistant. The panel uses the frontend's existing
+authenticated WebSocket connection for state, commands, output, and change
+notifications. It never reads stored tokens or puts credentials in URLs.
+The WebSocket handlers enforce administrator access, and each command or output
+request checks the node's maintenance window again. Live notifications contain
+no output: the client must request state again, and expired maintenance windows
+never return terminal output.
 
 Command output is not stored permanently in Home Assistant. Home Assistant keeps only run metadata in storage and optional temporary output in memory. The last two outputs per command type stay local on the node.
 
@@ -183,7 +186,7 @@ The integration uses:
 - the device registry
 - the entity registry
 - optional summary notifications through `persistent_notification`
-- an internal maintenance endpoint at `/hostwatch/maintenance/<node_id>`
+- a custom panel at `/hostwatch-maintenance/<node_id>`, with an internal device link
 
 ## Current Release Readiness
 
@@ -191,7 +194,7 @@ The current state is release-ready for the implemented feature set:
 
 - pairing through SSDP or manual add
 - regular heartbeats and metrics
-- maintenance panel with proxied live updates
+- integrated maintenance panel with live updates
 - weekly APT and Raspberry Pi bootloader summaries
 - APT and Raspberry Pi bootloader maintenance
 - installer for local and remote installation

@@ -70,7 +70,7 @@ class HostWatchAgentUpdateEntity(UpdateEntity):
         self._state = self._runtime.get_state()
         self._queueing_install = False
         self._attr_unique_id = f"{self._node_id}_agent"
-        self._attr_device_info = hostwatch_device_info(hass, node)
+        self._attr_device_info = hostwatch_device_info(node)
         self._sync_attrs()
 
     @property
@@ -196,7 +196,7 @@ class HostWatchAptUpdateEntity(UpdateEntity):
         self._installed_marker: str | None = None
         self._latest_marker: str | None = None
         self._attr_unique_id = f"{self._node_id}_apt_packages"
-        self._attr_device_info = hostwatch_device_info(hass, node)
+        self._attr_device_info = hostwatch_device_info(node)
         self._sync_attrs()
 
     @property

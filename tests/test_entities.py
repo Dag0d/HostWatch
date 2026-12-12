@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from helpers import get_device
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.network import NoURLAvailableError
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from test_setup import post
 
@@ -129,8 +129,15 @@ async def test_stale_scan_keeps_recent_nodes_online(hass, add_node):
     assert not storage.get_node("invalid_timestamp")["online"]
 
 
-async def test_device_maintenance_link_when_ha_has_no_absolute_url(hass, add_node):
-    with patch("custom_components.hostwatch.device.get_url", side_effect=NoURLAvailableError):
-        entry = await add_node("test")
+async def test_device_maintenance_link_is_internal(hass, add_node):
+    hass.config.external_url = "https://ha.example.invalid"
+    entry = await add_node("test")
     device = get_device(hass, entry, "test")
-    assert device.configuration_url is None
+    assert device.configuration_url == "homeassistant://hostwatch-maintenance/test"
+
+    dr.async_get(hass).async_update_device(
+        device.id, configuration_url="https://ha.example.invalid/standalone-panel"
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert get_device(hass, entry, "test").configuration_url == "homeassistant://hostwatch-maintenance/test"
